@@ -48,8 +48,10 @@ func TestClaudeHaikuTierOnClaude(t *testing.T) {
 	if got := tiers(); got != [3]string{"anth/claude-opus-4-7", "anth/claude-haiku-4-5", "anth/claude-haiku-4-5"} {
 		t.Fatalf("haiku should be the provider's Haiku: %v", got)
 	}
-	if a.Field("haiku").Get() != "anth/claude-haiku-4-5" {
-		t.Fatalf("haiku shown: %q", a.Field("haiku").Get())
+	// the haiku tier follows claudeLight while following the main model,
+	// so its field reads empty ("Same as main model"), not as a pick
+	if got := a.Field("haiku").Get(); got != "" {
+		t.Fatalf("haiku shown: %q, want empty while following", got)
 	}
 	// another Claude model: haiku stays on Haiku
 	if err := a.Field("model").Set("anth/claude-sonnet-4-6"); err != nil {
@@ -81,6 +83,9 @@ func TestClaudeHaikuTierOnClaude(t *testing.T) {
 	if got := tiers(); got[1] != "anth/claude-opus-4-7" {
 		t.Fatalf("own haiku lost: %v", got)
 	}
+	if got := a.Field("haiku").Get(); got != "anth/claude-opus-4-7" {
+		t.Fatalf("own haiku shown: %q", got)
+	}
 	if err := a.Follow(); err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +98,9 @@ func TestClaudeHaikuTierOnClaude(t *testing.T) {
 	}
 	if got := tiers(); got[1] != "anth/claude-haiku-4-5" {
 		t.Fatalf("haiku back to following: %v", got)
+	}
+	if got := a.Field("haiku").Get(); got != "" {
+		t.Fatalf("haiku back to following shown: %q", got)
 	}
 	// an effort for the haiku tier keeps it on the Haiku
 	if err := a.Field("haiku_effort").Set("low"); err == nil {
