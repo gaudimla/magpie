@@ -101,6 +101,37 @@ func TestClaudeTierPickedAsTheMainModelStays(t *testing.T) {
 // Discord): magpie writes no CLAUDE_CODE_SUBAGENT_MODEL, through a pick
 // taken back and a main model moved, so Claude Code takes the Agent call's
 // model, then the subagent's own, then the session's (2.1.306).
+// "Same as main model" picked for the haiku tier on a Claude main model
+// stays read as following the main model, not as the Haiku Claude Code
+// follows it with (#10861).
+func TestClaudeHaikuSameAsMainReadsAsFollowing(t *testing.T) {
+	home, _ := codexHome(t, "", "")
+	a := claude(home)
+	if err := provider.Save(provider.Provider{ID: "anth", Name: "Anthropic", Chat: "https://api.anthropic.com/v1", Key: "k",
+		Models: []string{"claude-opus-5-5", "claude-haiku-4-5"}}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".claude", "settings.json")
+	if err := a.Apply("model", "anth/claude-opus-5-5"); err != nil {
+		t.Fatal(err)
+	}
+	if v := a.Values()["haiku"]; v != "" {
+		t.Fatalf("following by default: haiku reads %q, want empty\n%s", v, readFile(path))
+	}
+	if err := a.Apply("haiku", "anth/claude-haiku-4-5"); err != nil {
+		t.Fatal(err)
+	}
+	if v := a.Values()["haiku"]; v != "anth/claude-haiku-4-5" {
+		t.Fatalf("explicit haiku pick reads %q, want anth/claude-haiku-4-5\n%s", v, readFile(path))
+	}
+	if err := a.Apply("haiku", ""); err != nil {
+		t.Fatal(err)
+	}
+	if v := a.Values()["haiku"]; v != "" {
+		t.Fatalf("same as main model: haiku reads %q, want empty\n%s", v, readFile(path))
+	}
+}
+
 func TestClaudeSubagentsUnsetWriteNothing(t *testing.T) {
 	home, _ := codexHome(t, "", "")
 	a := claude(home)

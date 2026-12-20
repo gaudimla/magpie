@@ -2836,7 +2836,7 @@ func claudeIn(at place) *Agent {
 			Key: tier, Label: tier, Quiet: true, Follows: "model",
 			// empty while the tier follows the main model
 			Get: func() string {
-				if w, _ := tierAt(env(tierEnv(tier))); routed() && w != "" && (w != wroteMain() || own(tier)) {
+				if w, _ := tierAt(env(tierEnv(tier))); routed() && w != "" && !follows(tier, w) {
 					return w
 				}
 				return ""
