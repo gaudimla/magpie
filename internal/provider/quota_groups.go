@@ -12,6 +12,7 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -214,24 +215,28 @@ func quotaGroupWindow(g QuotaGroup, b []byte, now time.Time) (QuotaWindow, error
 		w.Used = used * 100
 		if g.Limit != "" {
 			// a share and its whole: the amount as well
-			limit, _, _, err := readQuotaLimit(b, g.Limit)
+			limit, _, _, unlimited, err := readQuotaLimit(b, g.Limit)
 			if err != nil {
 				return w, err
 			}
-			w.Limit, w.Amount = limit, used*limit
+			if !unlimited {
+				w.Limit, w.Amount = limit, used*limit
+			}
 		}
 	case g.Limit == "":
 		return w, errors.New(`no limit: give it one, or end its used with "%" for a share`)
 	default:
-		limit, lsign, _, err := readQuotaLimit(b, g.Limit)
+		limit, lsign, _, unlimited, err := readQuotaLimit(b, g.Limit)
 		if err != nil {
 			return w, err
 		}
-		if limit <= 0 {
-			return w, fmt.Errorf("its limit is %s, not above 0", strconv.FormatFloat(limit, 'f', -1, 64))
-		}
 		if w.Unit == "" {
 			w.Unit = signUnit(lsign)
+		}
+		if unlimited {
+			w.Unlimited = true
+			w.Amount = used
+			break
 		}
 		w.Amount, w.Limit, w.Used = used, limit, used/limit*100
 	}
@@ -253,16 +258,79 @@ func quotaGroupWindow(g QuotaGroup, b []byte, now time.Time) (QuotaWindow, error
 }
 
 // readQuotaLimit is a group's limit: a number as typed, else a field of
-// the reply.
-func readQuotaLimit(b []byte, limit string) (float64, string, bool, error) {
+// the reply. A field present as JSON null, or a value not above 0 (relays
+// use both for an unlimited cap), reads as unlimited.
+func readQuotaLimit(b []byte, limit string) (float64, string, bool, bool, error) {
 	if n, err := strconv.ParseFloat(strings.ReplaceAll(limit, ",", ""), 64); err == nil {
-		return n, "", false, nil
+		if n <= 0 {
+			return 0, "", false, true, nil
+		}
+		return n, "", false, false, nil
+	}
+	if quotaLimitNull(b, limit) {
+		return 0, "", false, true, nil
 	}
 	n, sign, pct, err := readBalanceNumber(b, limit)
 	if err != nil {
-		return 0, "", false, fmt.Errorf("limit: %w", err)
+		return 0, "", false, false, fmt.Errorf("limit: %w", err)
 	}
-	return n, sign, pct, nil
+	if n <= 0 {
+		return 0, sign, pct, true, nil
+	}
+	return n, sign, pct, false, nil
+}
+
+// quotaLimitNull reports whether limit is a field present as JSON null in
+// b, ignoring the same unit signs and trailing "%" readBalanceNumber takes.
+func quotaLimitNull(b []byte, limit string) bool {
+	path := strings.TrimSpace(limit)
+	for _, sign := range []string{"$", "¥", "€", "£"} {
+		if rest, ok := strings.CutPrefix(path, sign); ok {
+			path = strings.TrimSpace(rest)
+			break
+		}
+	}
+	if rest, ok := strings.CutSuffix(path, "%"); ok {
+		path = strings.TrimSpace(rest)
+	}
+	if path == "" {
+		return false
+	}
+	var reply any
+	if json.Unmarshal(b, &reply) != nil {
+		return false
+	}
+	segs, err := balanceSegments(path)
+	if err != nil || len(segs) == 0 {
+		return false
+	}
+	vs := []any{reply}
+	for _, s := range segs[:len(segs)-1] {
+		if s.spreads() {
+			return false
+		}
+		next := make([]any, 0, len(vs))
+		for _, v := range vs {
+			if v == nil {
+				return false
+			}
+			next = append(next, s.step(v)...)
+		}
+		if len(next) != 1 {
+			return false
+		}
+		vs = next
+	}
+	last := segs[len(segs)-1]
+	if last.spreads() || last.key == "" {
+		return false
+	}
+	parent, ok := vs[0].(map[string]any)
+	if !ok {
+		return false
+	}
+	v, ok := parent[last.key]
+	return ok && v == nil
 }
 
 // signUnit is the unit a balance field's sign names.
