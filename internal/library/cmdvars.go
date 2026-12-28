@@ -197,24 +197,31 @@ func (f *mcpFile) withCmdVars(s *Server) *Server {
 	return &c
 }
 
+// serverEnv is name's value in the server's own env map
+// (case-insensitively on Windows).
+func serverEnv(env map[string]string, name string, win bool) (string, bool) {
+	if len(env) == 0 {
+		return "", false
+	}
+	if v, ok := env[name]; ok {
+		return v, true
+	}
+	if !win {
+		return "", false
+	}
+	for k, v := range env {
+		if strings.EqualFold(k, name) {
+			return v, true
+		}
+	}
+	return "", false
+}
+
 // hasServerEnv reports whether name is defined in the server's own env map
 // (case-insensitively on Windows).
 func hasServerEnv(env map[string]string, name string, win bool) bool {
-	if len(env) == 0 {
-		return false
-	}
-	if _, ok := env[name]; ok {
-		return true
-	}
-	if !win {
-		return false
-	}
-	for k := range env {
-		if strings.EqualFold(k, name) {
-			return true
-		}
-	}
-	return false
+	_, ok := serverEnv(env, name, win)
+	return ok
 }
 
 // homeOf is v with a leading ~ as home; v as it is without a home.
@@ -274,11 +281,18 @@ func launchCmd(s *Server, distro string) (string, []string, map[string]string) {
 	if distro != "" {
 		h, look, win = distroHome(distro), func(string) (string, bool) { return "", false }, false
 	}
+	own := homeEnv(s.Env, h)
+	lookOwn := func(n string) (string, bool) {
+		if v, ok := serverEnv(own, n, win); ok {
+			return v, true
+		}
+		return look(n)
+	}
 	args := make([]string, len(s.Args))
 	for i, a := range s.Args {
-		args[i] = expandCmd(a, h, win, look)
+		args[i] = expandCmd(a, h, win, lookOwn)
 	}
-	return expandCmd(s.Command, h, win, look), args, homeEnv(s.Env, h)
+	return expandCmd(s.Command, h, win, lookOwn), args, own
 }
 
 var homes struct {

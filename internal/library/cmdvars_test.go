@@ -339,3 +339,58 @@ func TestCmdVarsPreservesServerEnvRefs(t *testing.T) {
 		t.Fatalf("windows opencode got  %q\nwant %q", have, wantWin)
 	}
 }
+
+// Regression test for #11053: launchCmd resolves a reference to a variable
+// defined in the server's own env from that env, never from magpie's process
+// environment; other host references still expand as before.
+func TestLaunchCmdResolvesServerEnvBeforeHost(t *testing.T) {
+	was := cmdOS
+	t.Cleanup(func() { cmdOS = was })
+	t.Setenv("AUTH_HEADER", "Bearer host-value")
+	t.Setenv("HOST_ONLY", "from-host")
+
+	s := &Server{
+		Name:      "remote-mcp",
+		Transport: "stdio",
+		Command:   "npx",
+		Args: []string{
+			"mcp-remote", "https://example.invalid/mcp",
+			"--header", "Authorization:${AUTH_HEADER}",
+			"--host", "${HOST_ONLY}",
+		},
+		Env: map[string]string{
+			"AUTH_HEADER": "Bearer server-value",
+		},
+	}
+
+	cmdOS = "linux"
+	cmd, args, env := launchCmd(s, "")
+	want := []string{
+		"mcp-remote", "https://example.invalid/mcp",
+		"--header", "Authorization:Bearer server-value",
+		"--host", "from-host",
+	}
+	if cmd != "npx" || !slices.Equal(args, want) {
+		t.Fatalf("launchCmd = %q, %q; want %q, %q", cmd, args, "npx", want)
+	}
+	if env["AUTH_HEADER"] != "Bearer server-value" {
+		t.Fatalf("env AUTH_HEADER = %q, want Bearer server-value", env["AUTH_HEADER"])
+	}
+
+	// Windows: server env names are matched case-insensitively, and win over
+	// a differently cased host variable.
+	cmdOS = "windows"
+	t.Setenv("auth_header", "Bearer host-win")
+	winSrv := &Server{
+		Name:      "win-remote",
+		Transport: "stdio",
+		Command:   "cmd",
+		Args:      []string{"/c", "mcp-remote", "--header", "Authorization:${auth_header}", "--pct", "%AUTH_HEADER%"},
+		Env:       map[string]string{"AUTH_HEADER": "Bearer win-server"},
+	}
+	_, gotWin, _ := launchCmd(winSrv, "")
+	wantWin := []string{"/c", "mcp-remote", "--header", "Authorization:Bearer win-server", "--pct", "Bearer win-server"}
+	if !slices.Equal(gotWin, wantWin) {
+		t.Fatalf("windows launchCmd args = %q; want %q", gotWin, wantWin)
+	}
+}
