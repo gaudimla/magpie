@@ -4204,6 +4204,10 @@ type holdWriter struct {
 	// reply has said something, read whole (wantWhole) past its first
 	// content
 	emptyFails, spoke bool
+	// compactionDone: the try's stream completed a sealed compaction item
+	// (response.output_item.done), so a completed response carrying nothing
+	// else is still an answer (#11821)
+	compactionDone bool
 
 	// canned reads the held reply's text for a filter's canned line
 	// said as all of it (cannedRefusals, #10389)
@@ -4801,7 +4805,7 @@ func (h *holdWriter) scan() {
 			h.flow()
 			return
 		}
-		kind, status, msg := streamEvent(rest[:end])
+		kind, status, msg := streamEventWithCompaction(rest[:end], &h.compactionDone)
 		switch kind {
 		case eventLead:
 			continue
@@ -5965,15 +5969,17 @@ func outputEmpty(raw json.RawMessage) bool {
 	return string(raw) == "null" || string(raw) == "[]"
 }
 
-// outputSays tells whether a response's output has text or a call in it:
-// an upstream may give an item in its last event alone, and that reply is
-// no empty one (giveListed).
+// outputSays tells whether a response's output has text, a call or a sealed
+// compaction item in it: an upstream may give an item in its last event
+// alone, and that reply is no empty one (giveListed).
 func outputSays(raw json.RawMessage) bool {
 	var items []streamPart
 	if json.Unmarshal(raw, &items) != nil {
 		return false
 	}
-	return slices.ContainsFunc(items, func(p streamPart) bool { return p.Type != "reasoning" && p.said() })
+	return slices.ContainsFunc(items, func(p streamPart) bool {
+		return p.Type != "reasoning" && (p.said() || p.sealedCompaction())
+	})
 }
 
 // refusedNote is what a refusal is noted as: the vendor's own reason.
@@ -6027,6 +6033,18 @@ type streamPart struct {
 	Summary []struct {
 		Text string `json:"text"`
 	} `json:"summary"`
+	EncryptedContent json.RawMessage `json:"encrypted_content"`
+}
+
+// sealedCompaction tells whether a part is a sealed compaction item: one
+// with a nonempty string encrypted_content, which an agent installs as it
+// is, with no text or call beside it (#11821).
+func (p streamPart) sealedCompaction() bool {
+	if len(p.EncryptedContent) == 0 || !slices.Contains(sealedCompactionKinds, p.Type) {
+		return false
+	}
+	var sealed string
+	return json.Unmarshal(p.EncryptedContent, &sealed) == nil && strings.TrimSpace(sealed) != ""
 }
 
 // thought tells whether a part is reasoning, said or not yet: a thinking
@@ -6100,6 +6118,12 @@ func (p streamPart) blank() bool {
 // protocols an agent speaks: the start of a reply, its content, or an
 // error — with the status that error stands for.
 func streamEvent(ev []byte) (kind, status int, msg string) {
+	return streamEventWithCompaction(ev, nil)
+}
+
+// streamEventWithCompaction is streamEvent, remembering in *compactionDone a
+// completed sealed compaction item that goes by (#11821).
+func streamEventWithCompaction(ev []byte, compactionDone *bool) (kind, status int, msg string) {
 	var name string
 	var data []byte
 	for _, ln := range bytes.Split(ev, []byte("\n")) {
@@ -6114,12 +6138,20 @@ func streamEvent(ev []byte) (kind, status int, msg string) {
 	if name == "" && len(data) == 0 {
 		return eventLead, 0, "" // a comment, a keep-alive
 	}
-	return eventOf(name, data)
+	return eventOfWithCompaction(name, data, compactionDone)
 }
 
 // eventOf is streamEvent of an event already read: its name, "" for
 // none, and its data.
 func eventOf(name string, data []byte) (kind, status int, msg string) {
+	return eventOfWithCompaction(name, data, nil)
+}
+
+// eventOfWithCompaction is eventOf, remembering in *compactionDone a
+// completed sealed compaction item seen in a response.output_item.done
+// event, and taking a completed response that carries one as content
+// (#11821).
+func eventOfWithCompaction(name string, data []byte, compactionDone *bool) (kind, status int, msg string) {
 	var v struct {
 		Type     string          `json:"type"`
 		Error    json.RawMessage `json:"error"`
@@ -6208,6 +6240,12 @@ func eventOf(name string, data []byte) (kind, status int, msg string) {
 			return eventRefusalError, refusedStatus, note
 		}
 		return errOf(v.Error)
+	case typ == "response.output_item.done" && compactionDone != nil && v.Item.sealedCompaction():
+		// a completed compaction item is an answer on its own: held as a
+		// frame is, and remembered for the response.completed after it
+		// (#11821)
+		*compactionDone = true
+		return eventLead, 0, ""
 	// reasoning, before a word of the reply: held with it, and longer, for
 	// a refusal after it to go to another as one with nothing said (#248)
 	case typ == "content_block_start" && v.ContentBlock.thought(),
@@ -6259,6 +6297,11 @@ func eventOf(name string, data []byte) (kind, status int, msg string) {
 				return refusal(r)
 			}
 		}
+	case typ == "response.completed" && v.Response.Status == "completed" && compactionDone != nil && *compactionDone:
+		// the completed sealed compaction item was the answer: an empty
+		// output here is no empty reply, nor an uncounted completion
+		// (#11821)
+		return eventContent, 0, ""
 	case typ == "response.completed" && v.Response.Status != "incomplete" &&
 		outputEmpty(v.Response.Output) && v.Response.Usage != nil && uncounted(v.Response.Usage.usage()):
 		// completed, and the reply named its output empty and its usage
@@ -6861,9 +6904,10 @@ func readWhole(b []byte) (msg string, refused, empty bool) {
 		return !slices.ContainsFunc(ps, streamPart.said)
 	}
 	// answersNone: nothing said but reasoning, which answers nothing
-	// (#7446); a refusal's "nothing said" above still counts it
+	// (#7446); a refusal's "nothing said" above still counts it. A sealed
+	// compaction item answers as text or a call does (#11821).
 	answersNone := func(ps []streamPart) bool {
-		return !slices.ContainsFunc(ps, func(p streamPart) bool { return p.said() && !p.thought() })
+		return !slices.ContainsFunc(ps, func(p streamPart) bool { return (p.said() || p.sealedCompaction()) && !p.thought() })
 	}
 	if r, ok := filterReasons[v.StopReason]; ok && r == "refusal" && none(v.Content) {
 		return refusedDetail(r, v.StopDetails), true, false

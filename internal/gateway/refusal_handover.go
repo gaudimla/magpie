@@ -40,6 +40,11 @@ type refusalHandover struct {
 	items  int          // Responses: output items added
 	seq    int          // Responses: the last sequence_number sent, -1 for none
 
+	// compactionDone: the try's stream completed a sealed compaction item
+	// (response.output_item.done), so a response.completed with nothing
+	// else in it is still an answer (#11821)
+	compactionDone bool
+
 	// canned reads the answer's first text for a filter's canned line
 	// said as all of it (cannedRefusals, #10389); cannedHeld is what of
 	// it is held meanwhile, sent once it is read as none
@@ -106,7 +111,7 @@ func (h *holdWriter) passOver(b []byte) {
 			break
 		}
 		ev := p[:end]
-		kind, status, msg := streamEvent(ev)
+		kind, status, msg := streamEventWithCompaction(ev, &o.compactionDone)
 		if kind == eventContent || len(o.cannedHeld) > 0 && kind != eventRefusal && kind != eventRefusalError && kind != eventError {
 			// the answer's text begins: a canned line said as all of it
 			// is handed over as the filter's refusal is (#10389), and
