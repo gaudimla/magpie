@@ -444,8 +444,8 @@ func clineProbe(body string) string {
 // probeStreaming sets body's stream field as the gateway would send it:
 // Chat, Responses and Messages are streamed by default and held whole
 // when the provider's StreamOff is on. A signed-in account keeps the
-// stream its own client asks for, and Gemini keeps its generateContent
-// endpoint.
+// stream its own client asks for; Gemini selects streaming by its URL
+// path (tinyBody).
 func probeStreaming(q Provider, proto Protocol, body string) string {
 	if body == "" || proto != Chat && proto != Responses && proto != Anthropic {
 		return body
@@ -565,8 +565,13 @@ func tinyBody(q Provider, proto Protocol, model string) (url, body string) {
 		}
 		return q.Base(Anthropic) + "/v1/messages", fmt.Sprintf(`{"model":%q,"max_tokens":16,"messages":[{"role":"user","content":"hi"}]}`, model)
 	case Gemini:
+		stream := q.AsksStreamOnly()
 		if q.IsVertex() {
-			return vertexTest(q, model)
+			u, b := vertexTest(q, model)
+			if stream {
+				u = q.Base(Gemini) + VertexPath(model)
+			}
+			return u, b
 		}
 		if q.FactoryGemini() {
 			// Factory's generate route. droid sends no stream field.
@@ -575,9 +580,9 @@ func tinyBody(q Provider, proto Protocol, model string) (url, body string) {
 		if q.GeminiRelay() {
 			// a relay's, which may need the model in the body too, as the
 			// gateway sends it (gemini_relay.go, #9764)
-			return q.Base(Gemini) + GeminiPath(model, false), fmt.Sprintf(`{"model":%q,"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":16}}`, model)
+			return q.Base(Gemini) + GeminiPath(model, stream), fmt.Sprintf(`{"model":%q,"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":16}}`, model)
 		}
-		return q.Base(Gemini) + GeminiPath(model, false), `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":16}}`
+		return q.Base(Gemini) + GeminiPath(model, stream), `{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"maxOutputTokens":16}}`
 	}
 	return "", ""
 }
@@ -1496,6 +1501,12 @@ func probeAt(ctx context.Context, p Provider, proto Protocol, url string, body [
 		// a backend that only streams (a claude-relay-service's
 		// Responses, Cyrus_4433 on X: "Stream must be set to true") is
 		// asked once more streamed, as the gateway asks it
+		if proto == Gemini {
+			base, _, _ := strings.Cut(url, "?")
+			if u, ok := strings.CutSuffix(base, ":generateContent"); ok {
+				return probeOnce(ctx, p, proto, u+":streamGenerateContent?alt=sse", body, model, wait)
+			}
+		}
 		if b, ok := WithStream(body); ok {
 			return probeOnce(ctx, p, proto, url, b, model, wait)
 		}
@@ -1722,7 +1733,7 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
 		// a stream is answered 200 before the model has said anything, and
 		// can still fail in it: read on to its first word or its error
-		if streams(body) {
+		if streams(body) || proto == Gemini && strings.Contains(url, ":streamGenerateContent") {
 			if msg, failed := streamAnswer(res.Body); failed {
 				r.Error = msg
 				if ctx.Err() == context.DeadlineExceeded {
@@ -1819,6 +1830,12 @@ func streamAnswer(r io.Reader) (msg string, failed bool) {
 			Choices []struct {
 				Delta map[string]any `json:"delta"`
 			} `json:"choices"`
+			Candidates []struct {
+				Content struct {
+					Parts []map[string]any `json:"parts"`
+				} `json:"content"`
+				FinishReason string `json:"finishReason"`
+			} `json:"candidates"`
 		}
 		if json.Unmarshal([]byte(data), &ev) != nil {
 			continue
@@ -1835,6 +1852,11 @@ func streamAnswer(r io.Reader) (msg string, failed bool) {
 		if ev.Type == "content_block_start" || ev.Type == "content_block_delta" || ev.Type == "response.output_item.added" ||
 			strings.HasPrefix(ev.Type, "response.") && strings.HasSuffix(ev.Type, ".delta") {
 			return "", false
+		}
+		for _, c := range ev.Candidates {
+			if len(c.Content.Parts) > 0 || c.FinishReason != "" {
+				return "", false
+			}
 		}
 		for _, c := range ev.Choices {
 			for _, k := range []string{"content", "reasoning", "reasoning_content", "tool_calls"} {
