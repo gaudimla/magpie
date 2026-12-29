@@ -6620,6 +6620,10 @@ func policyRefusal(raw []byte) (string, bool) {
 			Type    string `json:"type"`
 			Message string `json:"message"`
 		} `json:"error"`
+		BaseResp *struct {
+			StatusCode int    `json:"status_code"`
+			StatusMsg  string `json:"status_msg"`
+		} `json:"base_resp"`
 	}
 	if json.Unmarshal(raw, &e) != nil {
 		return "", false
@@ -6627,6 +6631,8 @@ func policyRefusal(raw []byte) (string, bool) {
 	code, typ, msg := e.Code, e.Type, e.Message
 	if e.Error != nil {
 		code, typ, msg = e.Error.Code, e.Error.Type, e.Error.Message
+	} else if msg == "" && e.BaseResp != nil && e.BaseResp.StatusCode != 0 {
+		code, msg = float64(e.BaseResp.StatusCode), e.BaseResp.StatusMsg
 	}
 	c, _ := code.(string)
 	if c == "" {
@@ -6665,6 +6671,10 @@ func policyRefusal(raw []byte) (string, bool) {
 		return note("high risk")
 	case errorCodeText(code) == senseTimeRefusedCode && senseTimeRefusedWords.MatchString(msg):
 		return note(senseTimeRefusedCode)
+	case minimaxSensitive(code, msg):
+		// MiniMax's 1026 (input sensitive) / 1027 (output sensitive)
+		// content safety refusal (#11855, #9556)
+		return note("sensitive")
 	case anthropicContentFilterWords.MatchString(strings.TrimSpace(msg)):
 		return note("content_filter")
 	case moderationSaid(msg):
@@ -6741,6 +6751,45 @@ const senseTimeRefusedCode = "100041"
 // in the message as the vendor said it or as magpie keeps it, the
 // provider's name before it ("商汤小浣熊: Inappropriate input/output …").
 var senseTimeRefusedWords = lazyre.New(`(?i)\binappropriate input/output\b`)
+
+// minimaxHTTPTail is the "(HTTP 422, ...)" note upstreamTold appends after
+// the vendor's own message when magpie keeps the error object.
+var minimaxHTTPTail = lazyre.New(`(?:\s*\(HTTP \d{3}[^)\n]*\))+\s*$`)
+
+// minimaxQuotedWords are double-, curly- and backtick-quoted spans left out
+// when matching MiniMax's refusal wording, keeping apostrophes like
+// "messages[214]'s" intact.
+var minimaxQuotedWords = lazyre.New("\"[^\"]*\"|“[^”]*”|`[^`]*`")
+
+// minimaxSensitiveWords are MiniMax's own words beside its content-safety
+// codes 1026 (input sensitive) and 1027 (output sensitive): "input
+// new_sensitive, ... image is sensitive, please check your input (1026)",
+// "video description contains sensitive content (1026)", "output image
+// failed content safety check".
+var minimaxSensitiveWords = lazyre.New(`(?i)\b(?:new_sensitive|sensitive|content safety)\b|敏感`)
+
+// minimaxSensitive says whether an error object's code and message are
+// MiniMax's content-safety refusal (1026 for input, 1027 for output;
+// #11855, #9556). The code comes from the error's code / base_resp
+// status_code or from the trailing "(1026)" / "(1027)" MiniMax appends to
+// its message (before any "(HTTP ...)" note upstreamTold added), and must
+// be paired with unquoted sensitive-content wording so another vendor's
+// 1026/1027 error or a 400 quoting the words is not read as a refusal.
+func minimaxSensitive(code any, msg string) bool {
+	head, _, _ := strings.Cut(msg, magpieSays)
+	trimmed := minimaxHTTPTail.ReplaceAllString(strings.TrimSpace(head), "")
+	c := errorCodeText(code)
+	if c != "1026" && c != "1027" {
+		if m := minimaxCode.FindStringSubmatch(trimmed); m != nil {
+			c = m[1]
+		}
+	}
+	if c != "1026" && c != "1027" {
+		return false
+	}
+	unquoted := minimaxQuotedWords.ReplaceAllString(trimmed, " ")
+	return minimaxSensitiveWords.MatchString(unquoted)
+}
 
 // highRiskRefusal is an error's whole message that is a refusal with no
 // code beside it (#2400, Jichao: what the agent showed, the vendor not
