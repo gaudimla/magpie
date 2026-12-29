@@ -8240,6 +8240,29 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request, from provider.Pro
 			continue
 		}
 		if !last && hw.failed() && strings.Contains(call.Error, emptyReply) {
+			if wait, ok := keptAgain(aff, &c, hw, keptAsked); ok && !overSpent && !kept.tooQuiet(wait) {
+				// an empty reply from the one the conversation is kept on
+				// is asked again in place once before it moves (#11837):
+				// moving at once sends the whole conversation uncached to
+				// the next, for the same model likely to answer empty too.
+				// Asked again and still empty, it falls through to the
+				// handling below (#1221).
+				keptAsked = true
+				try.Fail, try.Again = failureOf(&c, hw.code(), hw.errBody()), wait.Milliseconds()
+				try.Kept = true
+				s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+				skipped = append(skipped, c.label()+": "+call.Error)
+				select {
+				case <-time.After(wait):
+					i--
+					continue
+				case <-r.Context().Done():
+					call.Status, call.Error = canceled(r.Context())
+					try.Gone = true
+					s.trace.update(tr, func(t *Route) { t.Tries[len(t.Tries)-1] = try })
+				}
+				break
+			}
 			// said by a second account of the model, it is about the
 			// request and no account: the rest of that model's accounts
 			// are not asked (emptyAccounts); other providers and models
