@@ -1777,14 +1777,18 @@ func (p Provider) AskSystemOne(ctx context.Context, model string) error {
 	if pat, off := ModelDisabled(&p, model); off { // never asked (#1867)
 		return fmt.Errorf("model %s/%s is disabled in magpie (it matches %q)", p.ID, model, pat)
 	}
-	// Bailian's preview id, saved before 12-15, goes as decision-model,
-	// and is held to the disabled list under that id too
-	if sent := p.DecideModelSent(model); sent != model {
+	// a model listed under a user id (`magpie model id`) or given an
+	// upstream wire name (`magpie model wire`) goes out under that name
+	// (#11853); Bailian's preview id and Google's models/ prefix are then
+	// mapped to the vendor's wire id (DecideModelSent)
+	sent := p.DecideModelSent(UpstreamName(p, model))
+	if sent != model {
 		if pat, off := ModelDisabled(&p, sent); off {
 			return fmt.Errorf("model %s/%s is disabled in magpie (it matches %q)", p.ID, sent, pat)
 		}
 		model = sent
 	}
+	ctx = WithSentName(ctx, p.ID, model)
 	u, err := p.DecideModelURL(ctx, model)
 	if err != nil {
 		return err

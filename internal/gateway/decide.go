@@ -672,10 +672,13 @@ func (s *Server) postDecideSent(ctx context.Context, p provider.Provider, model 
 	if msg, off := modelOff(p, model, p.ID+"/"+model); off {
 		return decided{off: true}, errors.New(msg)
 	}
-	// Bailian's decision model named by its preview id, as an account or
-	// a routing group saved before 12-15 names it, is asked as the id
-	// Bailian's doc gives (hoky on X: decision-model-preview had 404)
-	if sent := p.DecideModelSent(model); sent != model {
+	// a model listed under a user id (`magpie model id`) or given an
+	// upstream wire name (`magpie model wire`) goes out under that name
+	// (#11853); Bailian's preview id and Google's models/ prefix are then
+	// mapped to the vendor's wire id (DecideModelSent)
+	sent := provider.UpstreamNameIn(wiresOf(ctx), p.ID, model)
+	sent = p.DecideModelSent(sent)
+	if sent != model {
 		// the id it goes as is held to the user's disabled list too: a
 		// pattern for decision-model holds back a request naming the
 		// preview id
@@ -684,6 +687,7 @@ func (s *Server) postDecideSent(ctx context.Context, p provider.Provider, model 
 		}
 		model, body = sent, withModel(body, sent)
 	}
+	ctx = provider.WithSentName(ctx, p.ID, model)
 	ctx = s.metered(p.Via(ctx), p, "") // counted against its MaxRPM (rpm.go)
 	u, err := p.DecideModelURL(ctx, model)
 	if err != nil {
