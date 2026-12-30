@@ -335,22 +335,14 @@ func noteInGemini(body []byte) bodySplice {
 		}
 	}
 	if !holdsPlaceholder(si) && !holdsPlaceholder(topView(body, "tools")) {
-		el, ok := earliest(body, topView(body, "contents"))
-		if !ok {
+		if _, ok := earliest(body, topView(body, "contents")); !ok {
 			return bodySplice{}
 		}
-		// a tool's output (functionResponse) is told after what it has,
-		// unless the client sent it as role "model" (Antigravity CLI,
-		// #10836): appending a text part to a model turn turns it into a
-		// trailing model prefill that Gemini upstreams reject with 400
-		// ("Requests ending with a model turn are not supported"). Fall
-		// through to systemInstruction instead.
-		parts := memberIn(body, el, "parts")
-		if !strings.EqualFold(roleOf(el), "model") && parts.IsArray() && anyHolds(parts, func(p gjson.Result) bool {
-			return p.Get("functionResponse").Exists() || p.Get("function_response").Exists()
-		}) {
-			return appending(body, parts, noteJSON(map[string]any{"text": noteBlock}))
-		}
+		// a tool's output (functionResponse) is never told by appending a
+		// text part to its turn: Vertex AI rejects a turn mixing
+		// functionResponse and text with 400 "Requests ending with a model
+		// turn are not supported", for role "model" (#10836) and role
+		// "user" (#11932) alike. Fall through to systemInstruction instead.
 	}
 	own := noteJSON(map[string]any{"parts": []any{map[string]any{"text": placeholderNote}}})
 	switch {

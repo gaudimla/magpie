@@ -83,7 +83,9 @@ func TestPlaceholderNotePlaces(t *testing.T) {
 		{"gemini snake", provider.Gemini, `{"system_instruction":{"parts":[{"text":"S ` + ph + `"}]},"contents":[]}`, "system_instruction.parts.1.text", "contents"},
 		{"gemini content", provider.Gemini, `{"systemInstruction":{"parts":[{"text":"S"}]},"contents":[{"role":"user","parts":[{"text":"u"}]},{"role":"model","parts":[{"text":"ok"}]},{"role":"user","parts":[{"text":"` + ph + `"}]}]}`, "systemInstruction.parts.1.text", "contents"},
 		{"gemini content no system", provider.Gemini, `{"contents":[{"role":"user","parts":[{"text":"` + ph + `"}]}]}`, "systemInstruction.parts.0.text", "contents"},
-		{"gemini function response", provider.Gemini, `{"systemInstruction":{"parts":[{"text":"S"}]},"contents":[{"role":"user","parts":[{"text":"u"}]},{"role":"model","parts":[{"functionCall":{"name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"f","response":{"out":"` + ph + `"}}}]}]}`, "contents.2.parts.1.text", "systemInstruction"},
+		{"gemini function response", provider.Gemini, `{"systemInstruction":{"parts":[{"text":"S"}]},"contents":[{"role":"user","parts":[{"text":"u"}]},{"role":"model","parts":[{"functionCall":{"name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"f","response":{"out":"` + ph + `"}}}]}]}`, "systemInstruction.parts.1.text", "contents"},
+		{"gemini function response no system", provider.Gemini, `{"contents":[{"role":"user","parts":[{"text":"u"}]},{"role":"model","parts":[{"functionCall":{"name":"f","args":{}}}]},{"role":"user","parts":[{"functionResponse":{"name":"f","response":{"out":"` + ph + `"}}}]}]}`, "systemInstruction.parts.0.text", "contents"},
+		{"gemini snake function_response", provider.Gemini, `{"system_instruction":{"parts":[{"text":"S"}]},"contents":[{"role":"user","parts":[{"text":"u"}]},{"role":"model","parts":[{"function_call":{"name":"f","args":{}}}]},{"role":"user","parts":[{"function_response":{"name":"f","response":{"out":"` + ph + `"}}}]}]}`, "system_instruction.parts.1.text", "contents"},
 		{"gemini model function response", provider.Gemini, `{"systemInstruction":{"parts":[{"text":"S"}]},"contents":[{"role":"user","parts":[{"text":"u"}]},{"role":"model","parts":[{"functionCall":{"name":"f","args":{}}}]},{"role":"model","parts":[{"functionResponse":{"name":"f","response":{"out":"` + ph + `"}}}]}]}`, "systemInstruction.parts.1.text", "contents"},
 		{"gemini model function response no system", provider.Gemini, `{"contents":[{"role":"user","parts":[{"text":"u"}]},{"role":"model","parts":[{"functionCall":{"name":"f","args":{}}}]},{"role":"model","parts":[{"functionResponse":{"name":"f","response":{"out":"` + ph + `"}}}]}]}`, "systemInstruction.parts.0.text", "contents"},
 		{"gemini model snake function_response", provider.Gemini, `{"system_instruction":{"parts":[{"text":"S"}]},"contents":[{"role":"user","parts":[{"text":"u"}]},{"role":"model","parts":[{"function_call":{"name":"f","args":{}}}]},{"role":"model","parts":[{"function_response":{"name":"f","response":{"out":"` + ph + `"}}}]}]}`, "system_instruction.parts.1.text", "contents"},
@@ -267,6 +269,39 @@ func TestGeminiModelFunctionResponseMasked(t *testing.T) {
 	}
 	if len(gjson.GetBytes(sent, "contents.2.parts").Array()) != 1 {
 		t.Fatalf("model functionResponse turn mutated: %s", sent)
+	}
+}
+
+// #11932: a user-role Gemini functionResponse turn with a masked tool output
+// is not told by appending a text part either. Vertex AI rejects a turn
+// mixing functionResponse and text with 400 "Requests ending with a model
+// turn are not supported", so the note goes to systemInstruction and the
+// tool-result turn stays untouched.
+func TestGeminiUserFunctionResponseMasked(t *testing.T) {
+	const key = "sk-proj-abcdEFGH1234ijklMNOP5678qrst"
+	v := &vertexUp{}
+	v.reply = vertexTurnsAway
+	s := vertexServe(t, v, vertexLevels)
+	if err := settings.Save(settings.Settings{Redact: true}); err != nil {
+		t.Fatal(err)
+	}
+	body := `{"systemInstruction":{"parts":[{"text":"Be brief."}]},"contents":[` +
+		`{"role":"user","parts":[{"text":"call get_val"}]},` +
+		`{"role":"model","parts":[{"functionCall":{"name":"get_val","args":{}},"thoughtSignature":"` + vertexCallSig + `"}]},` +
+		`{"role":"user","parts":[{"functionResponse":{"name":"get_val","response":{"result":"tok=` + key + `"}}}]}]}`
+	rec := vertexPost(s, "/v1beta/models/google-vertex/gemini-3.8-flash:generateContent", body)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", rec.Code, rec.Body.String())
+	}
+	sent, _ := json.Marshal(v.last(t).body)
+	if strings.Contains(string(sent), key) || !strings.Contains(string(sent), "{{API_KEY_") {
+		t.Fatalf("not masked: %s", sent)
+	}
+	if !strings.HasSuffix(gjson.GetBytes(sent, "systemInstruction.parts.1.text").String(), placeholderNote) {
+		t.Fatalf("note not in systemInstruction: %s", sent)
+	}
+	if len(gjson.GetBytes(sent, "contents.2.parts").Array()) != 1 {
+		t.Fatalf("user functionResponse turn mutated: %s", sent)
 	}
 }
 
