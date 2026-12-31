@@ -61,8 +61,8 @@ func notesPlaceholders(p provider.Provider, from provider.Protocol, body []byte)
 // with the note in Chinese in it).
 //
 // So the earliest message with a placeholder decides. A tool's output
-// (Anthropic's tool_result, Chat's tool message, Gemini's
-// functionResponse, Responses' *_call_output) is told after what it has,
+// (Anthropic's tool_result, Chat's tool message,
+// Responses' *_call_output) is told after what it has,
 // so a value first found halfway through a task leaves the conversation
 // before it, and its cached prefix, as it went
 // (TestMaskedConversationKeepsItsCachedPrefix). Anything else (a user's
@@ -334,15 +334,10 @@ func noteInGemini(body []byte) bodySplice {
 			key, si = k, r
 		}
 	}
-	if !holdsPlaceholder(si) && !holdsPlaceholder(topView(body, "tools")) {
-		if _, ok := earliest(body, topView(body, "contents")); !ok {
-			return bodySplice{}
-		}
-		// a tool's output (functionResponse) is never told by appending a
-		// text part to its turn: Vertex AI rejects a turn mixing
-		// functionResponse and text with 400 "Requests ending with a model
-		// turn are not supported", for role "model" (#10836) and role
-		// "user" (#11932) alike. Fall through to systemInstruction instead.
+	// Vertex rejects text beside a functionResponse in both model and
+	// user turns (#10836, #11932). Keep the note in the instructions.
+	if !holdsPlaceholder(si) && !holdsPlaceholder(topView(body, "tools")) && !holdsPlaceholder(topView(body, "contents")) {
+		return bodySplice{}
 	}
 	own := noteJSON(map[string]any{"parts": []any{map[string]any{"text": placeholderNote}}})
 	switch {
