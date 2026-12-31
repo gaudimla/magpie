@@ -1500,6 +1500,10 @@ func isOpenRouter(p provider.Provider) bool {
 	return provider.HostOf(p.Base(provider.Chat)) == "openrouter.ai"
 }
 
+// OpenCode Console serves several image APIs under the same inference
+// root (#12042). Its Go plan and custom endpoints have other routes.
+const openCodeConsoleRoot = "https://opencode.ai/inference"
+
 // viaFor is where model is best asked to draw at p.
 func viaFor(p provider.Provider, model string) drawVia {
 	switch {
@@ -1852,6 +1856,20 @@ func (s *Server) drawAsked(ctx context.Context, p provider.Provider, model strin
 	}
 	if p.Base(provider.Chat) == "" && p.Base(provider.Responses) == "" {
 		return drawn{}, 400, fmt.Errorf("%s can't draw: magpie draws only through an OpenAI-compatible API, and %s has none", p.Name, p.Name)
+	}
+	if !p.IsRemoteMagpie() && p.Base(provider.Chat) == openCodeConsoleRoot+"/openai/v1" {
+		// Route by the id Console receives, including a user's wire name.
+		sent := provider.UpstreamName(p, model)
+		switch {
+		case strings.HasPrefix(sent, "gemini-nano-banana-") && p.Base(provider.Gemini) == openCodeConsoleRoot+"/google/v1beta":
+			if d.Mask != nil || d.Markup != nil {
+				return drawn{}, http.StatusBadRequest, errors.New("OpenCode Console's Gemini image API does not support mask or markup edits")
+			}
+			return s.drawGemini(ctx, p, model, d)
+		case sent == "seedream-5.5":
+			p.Chat = openCodeConsoleRoot + "/openrouter/api/v1"
+			return s.drawOpenRouterImages(ctx, p, model, d)
+		}
 	}
 	via := viaFor(p, model)
 	out, code, err := s.drawOn(ctx, p, model, d, via)
@@ -2745,11 +2763,16 @@ func (s *Server) drawGemini(ctx context.Context, p provider.Provider, model stri
 	if c := imageConfigOf(model, d.shape(), d.Tier); c != nil {
 		cfg["imageConfig"] = c
 	}
-	body, _ := json.Marshal(map[string]any{"contents": []map[string]any{{"role": "user", "parts": parts}}, "generationConfig": cfg})
 	base := strings.TrimSuffix(strings.TrimRight(p.Base(provider.Chat), "/"), "/openai")
+	sign := false // AI Studio's key, in x-goog-api-key
+	if base == openCodeConsoleRoot+"/openai/v1" && p.Base(provider.Gemini) == openCodeConsoleRoot+"/google/v1beta" {
+		// Console takes its own Bearer key on the Google route too.
+		base, sign = p.Base(provider.Gemini), true
+		cfg["responseModalities"] = []string{"IMAGE"}
+	}
+	body, _ := json.Marshal(map[string]any{"contents": []map[string]any{{"role": "user", "parts": parts}}, "generationConfig": cfg})
 	sent := provider.UpstreamName(p, model)
 	url := base + "/models/" + provider.GeminiModelPath(sent) + ":generateContent"
-	sign := false // AI Studio's key, in x-goog-api-key
 	if _, ok := vertexGeminiDrawer(p, model); ok {
 		// Vertex AI's project (or express mode's global endpoint), signed
 		// as its chat is: a Google token, or the express key in
