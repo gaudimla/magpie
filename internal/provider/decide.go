@@ -1166,7 +1166,7 @@ func (p *Provider) DecideURL(ctx context.Context) (string, error) {
 		api, acct := p.cloudflareBase()
 		if acct == "" {
 			var err error
-			if acct, err = p.cloudflareAccount(ctx); err != nil {
+			if acct, err = p.cloudflareAccount(ctx, cfDecideHint); err != nil {
 				return "", err
 			}
 		}
@@ -1279,12 +1279,15 @@ var cfAccounts = struct {
 	m map[string]string
 }{m: map[string]string{}}
 
-// cfNoAccount says how to name the account when the token can't list it.
-const cfNoAccount = "put your account ID in the endpoint: https://api.cloudflare.com/client/v4/accounts/<account ID>/ai/run"
+// A token that can't list accounts may still run models in one (#12002).
+const (
+	cfChatHint   = "replace only {account_id} in your chat endpoint with your account ID (…/accounts/<account ID>/ai/v1)"
+	cfDecideHint = "put your account ID in the decision endpoint (…/accounts/<account ID>/ai/run)"
+)
 
 // cloudflareAccount is the account p's API token works in: the first it
 // can see, which for a token made for one account is that one.
-func (p *Provider) cloudflareAccount(ctx context.Context) (string, error) {
+func (p *Provider) cloudflareAccount(ctx context.Context, hint string) (string, error) {
 	api, _ := p.cloudflareBase()
 	cfAccounts.Lock()
 	id, ok := cfAccounts.m[api+"\x00"+p.Key]
@@ -1309,7 +1312,7 @@ func (p *Provider) cloudflareAccount(ctx context.Context) (string, error) {
 	b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<20))
 	if res.StatusCode == http.StatusForbidden {
 		// a token that may not list accounts, as one for Workers AI alone
-		return "", fmt.Errorf("%s: %s; for a token only for Workers AI, %s", p.Name, APIError(b, res.Status), cfNoAccount)
+		return "", fmt.Errorf("%s: %s. Try the same token and %s", p.Name, APIError(b, res.Status), hint)
 	}
 	if res.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("%s: %s", p.Name, APIError(b, res.Status))
@@ -1320,7 +1323,7 @@ func (p *Provider) cloudflareAccount(ctx context.Context) (string, error) {
 		} `json:"result"`
 	}
 	if json.Unmarshal(b, &out) != nil || len(out.Result) == 0 || out.Result[0].ID == "" {
-		return "", fmt.Errorf("%s: the API token lists no account; make one with Workers AI access, or %s", p.Name, cfNoAccount)
+		return "", fmt.Errorf("%s: the API token lists no account. Try the same token and %s", p.Name, hint)
 	}
 	id = out.Result[0].ID
 	cfAccounts.Lock()
@@ -1670,7 +1673,7 @@ func (p *Provider) fetchDecide(ctx context.Context) ([]catalog.Model, error) {
 			if err := p.checkKey(ctx, api+"/accounts/"+acct+"/ai/models/search?per_page=1"); err != nil {
 				return nil, err
 			}
-		} else if _, err := p.cloudflareAccount(ctx); err != nil {
+		} else if _, err := p.cloudflareAccount(ctx, cfDecideHint); err != nil {
 			return nil, err
 		}
 		return p.decideModels(), nil

@@ -793,8 +793,11 @@ added by the same address keeps what its user gave it.
 - Chat goes to the OpenAI-compatible `…/accounts/{account_id}/ai/v1`. The
   address is saved with that placeholder; `Sign` puts the account in
   (`cloudflareAt`): the one the Jev endpoint or the chat address names,
-  else the first the key can see. Responses isn't used: Cloudflare serves
-  it for gpt-oss alone, and not streamed.
+  else the first the key can see. If the key lists no accounts or gets a
+  403 on `/accounts`, it may still run models. Replace only `{account_id}`
+  in the chat address and keep `/ai/v1`. The decision endpoint uses
+  `/ai/run` (#12002). Responses isn't used: Cloudflare serves it for
+  gpt-oss alone, and not streamed.
 - A provider saved before this gets the chat address and, where nothing
   was picked, its three models as picks (`cloudflareSaved`): no agent or
   group gains a model its user didn't tick, and its test stays the free

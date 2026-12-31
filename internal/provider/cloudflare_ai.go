@@ -92,7 +92,7 @@ func (p *Provider) cloudflareAt(ctx context.Context, req *http.Request) error {
 	_, acct := p.cloudflareBase()
 	if acct == "" {
 		var err error
-		if acct, err = p.cloudflareAccount(ctx); err != nil {
+		if acct, err = p.cloudflareAccount(ctx, cfChatHint); err != nil {
 			return err
 		}
 	}
@@ -135,7 +135,7 @@ func (p *Provider) cloudflareModels(ctx context.Context) ([]catalog.Model, strin
 	api, acct := p.cloudflareBase()
 	if acct == "" {
 		var err error
-		if acct, err = p.cloudflareAccount(ctx); err != nil {
+		if acct, err = p.cloudflareAccount(ctx, cfChatHint); err != nil {
 			return nil, "", err
 		}
 	}

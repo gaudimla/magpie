@@ -24,10 +24,11 @@ import (
 // request for that fill the first page), the accounts a token sees, and a
 // chat reply.
 type cloudflareUp struct {
-	mu    sync.Mutex
-	asked []string // path?query of each request
-	rows  []json.RawMessage
-	fail  string // a page answered with Cloudflare's error
+	accountStatus int // override account discovery with an empty list or a refusal
+	mu            sync.Mutex
+	asked         []string // path?query of each request
+	rows          []json.RawMessage
+	fail          string // a page answered with Cloudflare's error
 }
 
 func cloudflareServer(t *testing.T) (*cloudflareUp, string) {
@@ -65,6 +66,14 @@ func (u *cloudflareUp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch path := strings.TrimPrefix(r.URL.Path, "/client/v4"); path {
 	case "/accounts":
+		switch u.accountStatus {
+		case http.StatusForbidden:
+			refuse(403, "cannot list accounts")
+			return
+		case http.StatusOK:
+			io.WriteString(w, `{"success":true,"result":[]}`)
+			return
+		}
 		io.WriteString(w, `{"success":true,"errors":[],"messages":[],"result":[{"id":"acc7","name":"me"}]}`)
 	case "/accounts/acc7/ai/models/search":
 		size, _ := strconv.Atoi(r.FormValue("per_page"))
@@ -227,6 +236,33 @@ func TestCloudflareModels(t *testing.T) {
 	}
 	if len(served) != 7 {
 		t.Errorf("agents are given %v", served)
+	}
+}
+
+// A token unable to list accounts can still list models when the user
+// fills in the account in the preset's chat address (#12002).
+func TestCloudflareAccountHintKeepsChatEndpoint(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			azureHome(t)
+			up, api := cloudflareServer(t)
+			up.accountStatus = status
+			p := cloudflareNew(t, api)
+			ctx := context.Background()
+			_, err := p.Fetch(ctx)
+			if err == nil || !strings.Contains(err.Error(), "/accounts/<account ID>/ai/v1") ||
+				strings.Contains(err.Error(), "/ai/run") || strings.Contains(err.Error(), "make one") {
+				t.Errorf("chat discovery: %v", err)
+			}
+			if _, err := p.DecideURL(ctx); err == nil || !strings.Contains(err.Error(), "/accounts/<account ID>/ai/run") {
+				t.Errorf("decision discovery: %v", err)
+			}
+			up.take()
+			p.Chat = strings.Replace(p.Chat, "{account_id}", "acc7", 1)
+			if _, err := p.Fetch(ctx); err != nil || len(up.take()) == 0 {
+				t.Fatalf("explicit account: %v", err)
+			}
+		})
 	}
 }
 
