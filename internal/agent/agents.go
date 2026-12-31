@@ -1136,6 +1136,12 @@ func objectPairs(raw []byte) orderedJSON {
 // Feynman, StepCode and Aside run a Pi of their own that magpie hasn't
 // tried there.
 func piAsked(agentID string, m catalog.Model) catalog.Model {
+	// Pi asks for maxTokens on every turn. A relay listing its whole
+	// window as output can charge that against the rate limit even for
+	// a greeting (#12010). Keep a Max output the user set.
+	if agentID == "pi" && m.Context > 0 && m.Output >= m.Context {
+		m.Output = outputOr(m, min(m.Context, 65536))
+	}
 	if agentID == "stepcode" || agentID == "pi" || agentID == piRoamID || agentID == "mu" || agentID == "feynman" {
 		m.APIs = slices.DeleteFunc(slices.Clone(m.APIs), func(a string) bool { return a == string(provider.Gemini) })
 	}

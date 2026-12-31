@@ -126,6 +126,35 @@ func TestPiModelsCarryMaxTokens(t *testing.T) {
 	}
 }
 
+// Pi sends maxTokens on each request. A relay quoting the whole window
+// as the output limit can rate-limit even a greeting (#12010).
+func TestPiFullWindowOutput(t *testing.T) {
+	syncHome(t)
+	for _, c := range []struct {
+		name, agent     string
+		context, output int
+		set             bool
+		want            int
+	}{
+		{"whole window", "pi", 1048576, 1048576, false, 65536},
+		{"above window", "pi", 786432, 1048576, false, 65536},
+		{"user limit", "pi", 1048576, 1048576, true, 1048576},
+		{"below window", "pi", 1048576, 131072, false, 131072},
+		{"small window", "pi", 32768, 32768, false, 32768},
+		{"unknown window", "pi", 0, 131072, false, 131072},
+		{"other client", "stepcode", 1048576, 1048576, false, 1048576},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			m := catalog.Model{ID: "relay/glm-5.3-flash", Context: c.context, Output: c.output, OutputSet: c.set}
+			block := piProviderOn(c.agent, []catalog.Model{m}, gateway.URL(), "openai-completions")
+			row := block["models"].([]map[string]any)[0]
+			if row["maxTokens"] != c.want || numberOf(row["contextWindow"]) != c.context {
+				t.Fatalf("maxTokens %v, contextWindow %v, want %d and %d", row["maxTokens"], row["contextWindow"], c.want, c.context)
+			}
+		})
+	}
+}
+
 // Crush is handed how long a reply may be beside the window it is handed
 // with it: without it Crush caps every model at 16384 tokens, one the
 // catalogue says can write far more of them included. A model whose output
@@ -151,7 +180,8 @@ func TestCrushModelsCarryMaxTokens(t *testing.T) {
 // An output limit above the model's window (models.dev lists deepseek-chat's
 // 384000 against 128000 of context) is cut to the window for every agent
 // magpie hands an output limit; one whose window isn't known keeps its
-// output. ZCode and WorkBuddy cap it at zcodeMaxOutput besides, Crush falls
+// output. Pi caps a full-window default at 65536 (#12010).
+// ZCode and WorkBuddy cap it at zcodeMaxOutput besides, Crush falls
 // back to 16384 without a known output, OpenCode is handed no limit without
 // a window, and AtomCode and Snow CLI, each told a window of its own when
 // the model's isn't known, are cut to that. dsh is told none of 32768 or
@@ -159,7 +189,7 @@ func TestCrushModelsCarryMaxTokens(t *testing.T) {
 // (dshRouteMaxTokens): each of these is at least that.
 func TestMaxTokensWithinContextWindow(t *testing.T) {
 	home := syncHome(t)
-	check := func(limit string, want, window int) {
+	check := func(limit string, want, window, piWant int) {
 		t.Helper()
 		os.WriteFile(catalog.CachePath(), []byte(`{"zai":{"models":{"glm-4.6":{"id":"glm-4.6","name":"GLM-4.6","limit":{`+limit+`}}}}}`), 0o644)
 		catalog.Reset()
@@ -207,7 +237,7 @@ func TestMaxTokensWithinContextWindow(t *testing.T) {
 			snowTold = strconv.Itoa(min(want, snowContext))
 		}
 		wants := map[string][2]string{
-			"pi":          {string(pi), `"maxTokens":` + n},
+			"pi":          {string(pi), `"maxTokens":` + strconv.Itoa(piWant)},
 			"cline":       {string(cline), `"maxTokens":` + n},
 			"omp":         {string(omp), "maxTokens: " + n},
 			"droid":       {string(droid), `"maxOutputTokens":` + n},
@@ -229,10 +259,10 @@ func TestMaxTokensWithinContextWindow(t *testing.T) {
 			}
 		}
 	}
-	check(`"context":128000,"output":384000`, 128000, 128000)
-	check(`"output":384000`, 384000, 0)
-	check(`"context":204800,"output":131072`, 131072, 204800)
-	check(`"context":64000,"output":384000`, 64000, 64000)
+	check(`"context":128000,"output":384000`, 128000, 128000, 65536)
+	check(`"output":384000`, 384000, 0, 384000)
+	check(`"context":204800,"output":131072`, 131072, 204800, 131072)
+	check(`"context":64000,"output":384000`, 64000, 64000, 64000)
 }
 
 // A provider added after a magpie model was picked reaches the lists agents
