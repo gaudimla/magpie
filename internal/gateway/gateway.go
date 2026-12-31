@@ -2533,7 +2533,21 @@ func retrievalObjects(r *http.Request, kind string) []map[string]any {
 		ends = nil
 	}
 	var out []map[string]any
+	var hidden map[string]bool
+	if kind == catalog.ServesEmbedding {
+		groups, unlisted := listedEmbeddingGroups(r)
+		hidden = unlisted
+		for _, g := range groups {
+			name, label := named(g.Ref(), g.Name, "Group")
+			out = append(out, map[string]any{"id": g.Ref(), "object": "model", "type": "model", "kind": kind, "created": 0,
+				"owned_by": "group", "display_name": name, "magpie_label": label,
+				"native_endpoints": []string{path}, "supported_endpoint_types": ends})
+		}
+	}
 	for _, l := range retrievalListed(r, kind) {
+		if hidden[l.p.ID+"/"+l.m.ID] {
+			continue
+		}
 		p, m := l.p, l.m
 		name, label := named(p.ID+"/"+m.ID, cmp.Or(m.Name, m.ID), p.Name)
 		o := map[string]any{"id": p.ID + "/" + m.ID, "object": "model", "type": "model", "kind": kind, "created": 0,
@@ -2549,6 +2563,57 @@ func retrievalObjects(r *http.Request, kind string) []map[string]any {
 		out = append(out, o)
 	}
 	return out
+}
+
+// listedEmbeddingGroups lists manual groups with an embedding the caller
+// can reach (#12046). A key may name the group without naming its members,
+// so check the group before filtering individual models by the key's list.
+func listedEmbeddingGroups(r *http.Request) ([]provider.Group, map[string]bool) {
+	who, held := keyListHolds(r)
+	barred := barredFor(heldAs(r))
+	var groups []provider.Group
+	available := map[string]map[string]bool{}
+	hidden := map[string]bool{}
+	for _, g := range provider.Groups() {
+		if foundGroup(g) || g.Disabled || g.Hidden {
+			continue
+		}
+		_, ms, ok := mediaMembers(g.Ref(), catalog.ServesEmbedding)
+		if !ok || !groupGiven(r, who, held, g, ms) {
+			continue
+		}
+		gr := heldByGroup(r, g)
+		listed := false
+		for _, m := range ms {
+			p := m.Provider
+			on, _ := keyListHolds(memberOn(gr, g, m))
+			if slices.Contains(barred, p.ID) || !accountServes(on, p, m.Model) {
+				continue
+			}
+			// Read each provider's list once. A group or member can
+			// further narrow the accounts allowed for this request.
+			if available[p.ID] == nil {
+				available[p.ID] = map[string]bool{}
+				for _, x := range apiListed(p, catalog.ServesEmbedding, who) {
+					available[p.ID][x.ID] = true
+				}
+			}
+			if !available[p.ID][m.Model] {
+				continue
+			}
+			if allows := embeddingKeyAllows(p, on); allows != nil && !allows(m.Model) {
+				continue
+			}
+			listed = true
+			if g.Unlists && len(m.Via) == 0 {
+				hidden[p.ID+"/"+m.Model] = true
+			}
+		}
+		if listed {
+			groups = append(groups, g)
+		}
+	}
+	return groups, hidden
 }
 
 // listedModel is a model of a provider's.

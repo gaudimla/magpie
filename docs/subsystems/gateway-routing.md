@@ -6567,6 +6567,10 @@ followed as for `drawNames`), with the id as the chip's tooltip, in the
 editor, a key's or account's model picker (`acctmodels.js`) and the
 Gateway page (`gatewayMedia`); baijiu on Discord, as the chips showed ids.
 
+`/v1/models?kind=embedding` and `?kind=all` include manual routing groups
+with an available embedding model (#12046). A group set to list alone
+hides its direct members only for callers who can use the group.
+
 Embedding, rerank, speech-to-text and text-to-speech models are ticked
 the same way, in their own rows of the editor (`retrievalrows.js` through
 `mediaChips`; 南京最清纯 on Discord: Qwen (China)'s embedding models
