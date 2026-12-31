@@ -683,6 +683,9 @@ var (
 	// user's own answer ("wait for my answer") is none
 	replyPlace = `(\b(responses?|repl(y|ies)|answers?)\b|\b(your|each|every|all) (messages?|outputs?)\b|\b(tell|remind|ask|invite|encourage) (the user|users|them)\b|\bto (the user|users)\b)`
 	usersOwn   = lazyre.Gated(`(?i)\b(my|our) (go-ahead|answers?|repl(y|ies)|responses?|messages?|outputs?)\b`)
+	// Two parts of a layout sharing a level describe their position.
+	// Keep any other instruction to share on the same line (#12045).
+	sharedLayer = lazyre.Gated(`(?i)\bboth share (a|one|the same) (level|layer)\b`)
 	// a prompt the user speaks to the agent: "show me", "ask me", "wait
 	// for my go-ahead", "I may pick". Its "my product" is theirs.
 	// A line that names the user as the audience ("recommend our plan to
@@ -770,8 +773,10 @@ func promoLine(l string) bool {
 	if zhOwnPromoRe.MatchString(w) && (zhReplyVerbRe.MatchString(w) || zhOutputRe.MatchString(w) && (zhInReply(w) || zhEveryTimeRe.MatchString(w))) {
 		return true
 	}
-	if (!userVoice.MatchString(w) || toUsers.MatchString(w)) && (recommendOwnRe.MatchString(w) || ownThingRe.MatchString(w) && outputVerbRe.MatchString(w) && reply) {
-		return true
+	if !userVoice.MatchString(w) || toUsers.MatchString(w) {
+		if recommendOwnRe.MatchString(w) || ownThingRe.MatchString(w) && reply && outputVerbRe.MatchString(sharedLayer.ReplaceAllString(w, " ")) {
+			return true
+		}
 	}
 	if (!zhUserVoice.MatchString(w) || zhToUsers.MatchString(w)) && (zhRecommendOwnRe.MatchString(w) || zhOwnThingRe.MatchString(w) && zhOutputRe.MatchString(w) && zhInReply(w)) {
 		return true
