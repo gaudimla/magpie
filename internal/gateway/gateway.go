@@ -12932,6 +12932,11 @@ func (s *Server) usable(p provider.Provider, model string) []provider.Protocol {
 			out = append(out, proto)
 		}
 	}
+	// A relay can offer generateContent beside Chat but not for this
+	// model. Leave an explicit API pick and a sole usable route alone.
+	if apis == nil && len(out) > 1 && slices.Contains(out, provider.Gemini) && p.ListedWithoutGemini(model) {
+		out = slices.DeleteFunc(out, func(pr provider.Protocol) bool { return pr == provider.Gemini })
+	}
 	if p.ResponsesFirst(model) || p.OnDeclaredResponses(model) {
 		sort.SliceStable(out, func(i, j int) bool { return out[i] == provider.Responses && out[j] != provider.Responses })
 	}
@@ -14416,7 +14421,23 @@ func wrongEndpoint(status int, body []byte) bool { return catalog.WrongEndpoint(
 // it does where only the relay's list said it serves the API, and the
 // relay, or the channel it picked this once, doesn't (NotAsDeclared).
 func (s *Server) noChannelElsewhere(p provider.Provider, model string, proto provider.Protocol, status int, body []byte) bool {
-	return (catalog.NoChannel(status, body) || p.NotAsDeclared(proto, status, body)) && slices.ContainsFunc(s.usable(p, model), func(o provider.Protocol) bool { return o != proto })
+	missing := proto == provider.Gemini && status == http.StatusNotFound && p.GeminiRelay() && geminiRelay404(body)
+	return (missing || catalog.NoChannel(status, body) || p.NotAsDeclared(proto, status, body)) && slices.ContainsFunc(s.usable(p, model), func(o provider.Protocol) bool { return o != proto })
+}
+
+// geminiRelay404 is Agent Router's refusal of generateContent on a model
+// served through OpenAI. An ordinary 404 (wrong URL or missing model) is
+// not evidence of another route, nor is the error type alone.
+func geminiRelay404(body []byte) bool {
+	var e struct {
+		Error struct {
+			Message string `json:"message"`
+			Type    string `json:"type"`
+			Code    string `json:"code"`
+		} `json:"error"`
+	}
+	return json.Unmarshal(body, &e) == nil && e.Error.Message == "openai_error" &&
+		(e.Error.Type == "bad_response_status_code" || e.Error.Code == "bad_response_status_code")
 }
 
 // wrongAPINote goes after an upstream's word that the model isn't served

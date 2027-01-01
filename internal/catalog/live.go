@@ -489,6 +489,8 @@ func Unique(ms []Model) []Model {
 		if len(k.APIs) == 0 {
 			k.APIs = m.APIs
 		}
+		// One copy that may serve Gemini keeps it available.
+		k.NoGemini = k.NoGemini && m.NoGemini
 		if len(k.Types) == 0 {
 			k.Types = m.Types
 		}
@@ -1549,7 +1551,7 @@ func ReadPage(url string, b []byte, headers map[string]string) ([]Model, bool, s
 		}
 		m.ChatPDF = r.ChatPDF
 		m.ChatOffice = r.ChatOffice
-		m.Types = openAITypes(r.Types)
+		m.Types, m.NoGemini = relayTypes(r.Types)
 		for _, s := range []*string{&m.Name, &m.Plain, &m.Shown, &m.By, &m.ByShown} {
 			*s = termsafe.Line(*s)
 		}
@@ -1658,7 +1660,7 @@ type liveModel struct {
 	Endpoints []string `json:"supported_endpoints"`
 	// the kinds of API a New API relay's channels serve the model on
 	// ("openai", "openai-response", "anthropic"); any, as a vendor's odd
-	// value mustn't lose the whole list (openAITypes, #2822)
+	// value mustn't lose the whole list (relayTypes, #2822)
 	Types any `json:"supported_endpoint_types"`
 	// the context window, where the list tells it (OpenRouter, Command
 	// Code, LiteLLM's max_input_tokens); any, as a vendor's odd value
@@ -1915,14 +1917,13 @@ func EndpointAPIs(endpoints []string) []string {
 	return out
 }
 
-// openAITypes are which of OpenAI's two APIs a relay's
-// supported_endpoint_types names, "chat" and "responses"; nil unless it
-// names Responses, as Chat is where such a model is asked anyway. "openai"
-// is Chat Completions in New API, whose Responses is "openai-response";
-// other relays write "chat", "openai-chat" and "responses" (#2822).
-func openAITypes(v any) []string {
+// relayTypes keeps the OpenAI APIs when a relay names Responses (#2822),
+// and separately whether it lists conversation APIs but omits Gemini.
+// New API's "openai" is Chat Completions, "openai-response" Responses.
+func relayTypes(v any) ([]string, bool) {
 	list, _ := v.([]any)
 	var out []string
+	var anthropic, gemini, malformed bool
 	for _, e := range list {
 		t, _ := e.(string)
 		var api string
@@ -1931,15 +1932,22 @@ func openAITypes(v any) []string {
 			api = "chat"
 		case "openai-response", "openai-responses", "responses":
 			api = "responses"
+		case "anthropic":
+			anthropic = true
+		case "gemini":
+			gemini = true
+		case "":
+			malformed = true
 		}
 		if api != "" && !slices.Contains(out, api) {
 			out = append(out, api)
 		}
 	}
+	noGemini := !malformed && !gemini && (anthropic || len(out) > 0)
 	if !slices.Contains(out, "responses") {
-		return nil
+		out = nil
 	}
-	return out
+	return out, noGemini
 }
 
 // targetAPIs are the APIs a model is served on by its type_target, as

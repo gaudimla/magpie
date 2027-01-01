@@ -51,11 +51,15 @@ type Model struct {
 	APIs []string `json:",omitempty"`
 	// Types, on a model of a relay's list, are which of OpenAI's two APIs
 	// its supported_endpoint_types names ("chat", "responses"), kept only
-	// where it names Responses (openAITypes). Unlike APIs it bars the model
+	// where it names Responses (relayTypes). Unlike APIs it bars the model
 	// from none: a relay writes each channel's defaults there, and serves
 	// a Claude it lists as "anthropic" on Chat all the same. It says where
 	// a model may be asked besides (Provider.AskResponsesAtChatBase).
 	Types []string `json:",omitempty"`
+	// NoGemini is a relay listing other conversation endpoints but not
+	// Gemini. A missing declaration (including an old cache) says nothing.
+	// This is not an allowlist: a Claude listed on Messages can use Chat.
+	NoGemini bool `json:",omitempty"`
 	// Prefers, on a model of another magpie's list, is the API that magpie
 	// asks it on best (magpie_prefers): "responses" for a GPT its OpenAI
 	// key or ChatGPT sign-in is best asked on there, or a routing group

@@ -50,6 +50,21 @@ func (p *Provider) GeminiRelay() bool {
 	return err == nil && u.Hostname() != "" && !googleAPIHost(u.Hostname())
 }
 
+// ListedWithoutGemini reports whether a relay's list explicitly names
+// other conversation APIs but not Gemini for this model.
+func (p *Provider) ListedWithoutGemini(model string) bool {
+	if !p.GeminiRelay() {
+		return false
+	}
+	ms := p.liveByID(model)
+	for _, m := range ms {
+		if !m.NoGemini {
+			return false
+		}
+	}
+	return len(ms) > 0
+}
+
 // GeminiPathModel is the model a path under a Gemini base names, as
 // GeminiPath writes it (/models/{model}:{method}, a query after it),
 // unescaped: "" for a path that names none.

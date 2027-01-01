@@ -23,7 +23,8 @@ type typedRelay struct {
 	list        string
 	chatOff     string
 	noResponses string
-	status      int // noResponses' and chatOff's; 500 when unset
+	gemini404   string // a relay's refusal of generateContent
+	status      int    // noResponses' and chatOff's; 500 when unset
 
 	mu    sync.Mutex
 	calls []string
@@ -74,6 +75,15 @@ func (f *typedRelay) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			`data: {"id":"c1","choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`,
 			`data: [DONE]`))
 	default:
+		if strings.HasPrefix(r.URL.Path, "/v1/models/") && strings.HasSuffix(r.URL.Path, ":generateContent") {
+			if f.gemini404 != "" {
+				refuse(404, f.gemini404)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok from gemini"}]},"finishReason":"STOP"}]}`)
+			return
+		}
 		http.NotFound(w, r)
 	}
 }
@@ -116,6 +126,82 @@ func typedList(models ...string) string {
 		rows = append(rows, `{"id":"`+models[i]+`","object":"model","supported_endpoint_types":`+models[i+1]+`}`)
 	}
 	return `{"object":"list","data":[` + strings.Join(rows, ",") + `]}`
+}
+
+const geminiOpenAIRefusal = `{"error":{"message":"openai_error","type":"bad_response_status_code","param":"","code":"bad_response_status_code"}}`
+
+// A Gemini client at a New API relay with all four bases configured.
+// A streaming turn takes the passthrough path; StreamOff has the relay
+// asked at generateContent. A whole client turn would translate first.
+// Chat can itself point a GPT to Responses (Agent Router, #3766).
+func TestGeminiRelayEndpointTypes(t *testing.T) {
+	const model = "gpt-6.3-astra"
+	const request = `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+	const gem = "/models/" + model + ":generateContent"
+	for _, c := range []struct {
+		name, types, gemini404 string
+		pin                    bool
+		want                   []string
+	}{
+		{"Chat listed", `["openai"]`, geminiOpenAIRefusal, false, []string{"/chat/completions", "/responses"}},
+		{"Gemini listed", `["gemini","openai"]`, "", false, []string{gem}},
+		{"Gemini picked", `["openai"]`, "", true, []string{gem}},
+		{"unknown list", `null`, "", false, []string{gem}},
+		{"relay 404", `null`, geminiOpenAIRefusal, false, []string{gem, "/chat/completions", "/responses"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &typedRelay{list: typedList(model, c.types), gemini404: c.gemini404,
+				chatOff: `{"error":{"message":"不支持 /v1/chat/completions 接口，请改用 /v1/responses"}}`, status: 400}
+			typedRelayOn(t, f, func(p *provider.Provider) {
+				p.Responses, p.Anthropic, p.Gemini, p.BaseAPI = p.Chat, strings.TrimSuffix(p.Chat, "/v1"), p.Chat, "gemini"
+				p.StreamOff = true
+				p.Keys = []provider.KeyAccount{{Key: "second"}, {Key: "third"}, {Key: "fourth"}}
+			})
+			if c.pin {
+				if err := provider.SetModelAPI("relay/"+model, "gemini"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := New()
+			code, body := postTo(t, s, "/v1beta/models/relay/"+model+":streamGenerateContent?alt=sse", request)
+			if got := f.took(); code != 200 || !strings.Contains(body, "ok from ") || !slices.Equal(got, c.want) {
+				t.Fatalf("%d, asked %v, want %v: %s", code, got, c.want, body)
+			}
+		})
+	}
+}
+
+// A Gemini relay's 404 is not a general wrong-endpoint signal.
+func TestGeminiRelay404Scope(t *testing.T) {
+	fresh(t)
+	p := provider.Provider{ID: "relay", Name: "Relay", Key: "k", Gemini: "https://relay.example/v1", Chat: "https://relay.example/v1"}
+	const model = "gpt-6.3-astra"
+	only, google := p, p
+	only.Chat = ""
+	google.Gemini = "https://generativelanguage.googleapis.com/v1beta"
+	picked := p.WithModelAPIs(map[string]provider.Protocol{model: provider.Gemini})
+	s := New()
+	for _, c := range []struct {
+		name   string
+		p      provider.Provider
+		proto  provider.Protocol
+		status int
+		body   string
+		want   bool
+	}{
+		{"relay", p, provider.Gemini, 404, geminiOpenAIRefusal, true},
+		{"picked", picked, provider.Gemini, 404, geminiOpenAIRefusal, false},
+		{"only", only, provider.Gemini, 404, geminiOpenAIRefusal, false},
+		{"Google", google, provider.Gemini, 404, geminiOpenAIRefusal, false},
+		{"Chat", p, provider.Chat, 404, geminiOpenAIRefusal, false},
+		{"server error", p, provider.Gemini, 500, geminiOpenAIRefusal, false},
+		{"missing model", p, provider.Gemini, 404, `{"error":{"message":"model not found","type":"bad_response_status_code"}}`, false},
+		{"missing URL", p, provider.Gemini, 404, "404 page not found", false},
+	} {
+		if got := s.noChannelElsewhere(c.p, model, c.proto, c.status, []byte(c.body)); got != c.want {
+			t.Errorf("%s: switch = %v, want %v", c.name, got, c.want)
+		}
+	}
 }
 
 // JJ-Lin's relay (#2822), its three GPTs in the words its list used: only

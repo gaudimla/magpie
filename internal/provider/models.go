@@ -1155,6 +1155,7 @@ func (p Provider) fetchOne(ctx context.Context) (fetched, error) {
 		}
 		// a model of both protocols' lists is one model: its image
 		// capability is merged as the keys' lists are merged
+		out[i].NoGemini = out[i].NoGemini && m.NoGemini
 		out[i].ImageInput = sharedImageInput(out[i].ImageInput, m.ImageInput)
 		out[i].Images = out[i].Images && m.Images
 	}
@@ -1910,6 +1911,7 @@ func (p *Provider) fetchPerKey(ctx context.Context, keys []KeyAccount) ([]catalo
 			from = append(from, nil)
 			has = append(has, map[string]bool{})
 		} else {
+			out[i].NoGemini = out[i].NoGemini && m.NoGemini
 			out[i].ImageInput = sharedImageInput(out[i].ImageInput, m.ImageInput)
 			out[i].Images = out[i].Images && m.Images
 		}

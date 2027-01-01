@@ -40,6 +40,13 @@ func TestFetchEndpointTypes(t *testing.T) {
 			{"id":"e","supported_endpoint_types":[1,null,{"x":1},"OpenAI-Response"]},
 			{"id":"f","supported_endpoint_types":null},
 			{"id":"g"},
+			{"id":"h","supported_endpoint_types":["openai"]},
+			{"id":"i","supported_endpoint_types":[" Gemini ","openai"]},
+			{"id":"j","supported_endpoint_types":[]},
+			{"id":"k","supported_endpoint_types":["unknown"]},
+			{"id":"l","supported_endpoint_types":["anthropic"]},
+			{"id":"m","supported_endpoint_types":["openai"]},
+			{"id":"m","supported_endpoint_types":["gemini"]},
 			{"id":"a","supported_endpoint_types":["openai"]}]}`))
 	}))
 	defer srv.Close()
@@ -50,11 +57,16 @@ func TestFetchEndpointTypes(t *testing.T) {
 	got := map[string]string{}
 	for _, m := range ms {
 		got[m.ID] = strings.Join(m.Types, ",")
+		noGemini := m.ID == "a" || m.ID == "b" || m.ID == "c" || m.ID == "h" || m.ID == "l"
+		if m.NoGemini != noGemini {
+			t.Errorf("%s: NoGemini = %v, want %v", m.ID, m.NoGemini, noGemini)
+		}
 		if len(m.APIs) > 0 {
 			t.Errorf("%s is held to %v", m.ID, m.APIs)
 		}
 	}
-	want := map[string]string{"a": "chat,responses", "b": "responses", "c": "", "d": "", "e": "responses", "f": "", "g": ""}
+	want := map[string]string{"a": "chat,responses", "b": "responses", "c": "", "d": "", "e": "responses", "f": "", "g": "",
+		"h": "", "i": "", "j": "", "k": "", "l": "", "m": ""}
 	if !maps.Equal(got, want) {
 		t.Errorf("types %v, want %v", got, want)
 	}
