@@ -207,7 +207,8 @@ func noteClaudeLimits(user string, ls []ClaudeLimit, usingOverage *bool) bool {
 		}
 	}
 	e.statuses = said
-	e.ws, e.at, e.heard = ws, time.Now(), time.Now()
+	now := time.Now()
+	e.ws, e.at, e.heard = ws, now, now
 	e.heardSeq = quotaReadSequence.Add(1) // after every reading started before it, as the cards order them
 	e.err = nil                           // a new observation supersedes the failed reading
 	c.m[key] = e

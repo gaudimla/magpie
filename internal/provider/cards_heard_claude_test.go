@@ -40,6 +40,14 @@ func TestCachedCardsTellHeardClaudeLimits(t *testing.T) {
 	if got := used(); got != 42 {
 		t.Fatalf("heard reading: used %v, want 42", got)
 	}
+	// Both views of this one header must report the same readAt (#12090).
+	card := cardOf(CachedCards(time.Now()), "claude", "a@example.com")
+	if card == nil || card.ReadAt == nil {
+		t.Fatal("missing readAt on the cached Claude card")
+	}
+	if at := claudeReadAt("a@example.com"); at == nil || !card.ReadAt.Equal(*at) {
+		t.Fatalf("same header: card readAt %v, claudeReadAt %v", card.ReadAt, at)
+	}
 	readAt := time.Now()
 	old := SubscriptionQuota{Provider: "claude", User: "a@example.com", ReadAt: &readAt, Windows: []QuotaWindow{{Name: "5 hours", Used: 10, ResetsAt: &resetAt}}, readSeq: before}
 	loginUsageCache.Lock()
