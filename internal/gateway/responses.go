@@ -111,6 +111,15 @@ type rTool struct {
 	BlockedDomains []string `json:"blocked_domains,omitempty"`
 }
 
+// useNestedFunction reads a client's Chat-shaped function declaration,
+// also inside a namespace (#12015, #12137). A named flat declaration wins.
+// Tools returned by tool search keep the names foundNames read for them.
+func (t *rTool) useNestedFunction(searched bool) {
+	if f := t.Function; !searched && t.Type == "function" && t.Name == "" && f != nil && f.Name != "" {
+		t.Name, t.Description, t.Parameters, t.Strict = f.Name, f.Description, f.Parameters, f.Strict
+	}
+}
+
 // rFormat is what a custom (freeform) tool's input is: "text", or a
 // "grammar" in a syntax ("lark", "regex") with its definition.
 type rFormat struct {
@@ -643,11 +652,7 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 		searched := i >= sent
 		switch t.Type {
 		case "function":
-			// Some Responses clients reuse Chat's nested declaration (#12015).
-			// A named Responses declaration still wins when both are present.
-			if f := t.Function; !searched && t.Name == "" && f != nil && f.Name != "" {
-				t.Name, t.Description, t.Parameters, t.Strict = f.Name, f.Description, f.Parameters, f.Strict
-			}
+			t.useNestedFunction(searched)
 			offer(i, Tool{Name: t.Name, Description: t.Description, Schema: unsealed(t.Parameters), Strict: t.Strict != nil && *t.Strict, Deferred: searched}, nsTool{})
 		case "custom":
 			offer(i, Tool{Name: t.Name, Description: customDescription(t), Schema: customSchema, Deferred: searched}, nsTool{Name: t.Name, Custom: true})
@@ -655,6 +660,7 @@ func readResponsesFor(body []byte, facts, keepInstructions bool) (*Request, erro
 			// offered flat, as few models know namespaces; a call is given
 			// its namespace back on the way out
 			for _, nt := range t.Tools {
+				nt.useNestedFunction(searched)
 				flat := flatName(t.Name, nt.Name)
 				switch nt.Type {
 				case "function":

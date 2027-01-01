@@ -34,6 +34,37 @@ func TestResponsesNestedFunctionToChat(t *testing.T) {
 	}
 }
 
+// A function inside a namespace can have Chat's shape too (#12137).
+// Chat gets its flat name, and a call comes back with both parts intact.
+func TestResponsesNestedFunctionInNamespace(t *testing.T) {
+	const fields = `"name":"read","description":"Read a file","parameters":{"type":"object","properties":{"path":{"type":"string"}}},"strict":true`
+	for name, tool := range map[string]string{
+		"flat":   fields,
+		"nested": `"function":{` + fields + `}`,
+		"both":   fields + `,"function":{"name":"other","strict":false}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := []byte(`{"model":"m","input":"hi","tools":[{"type":"namespace","name":"mcp__x","tools":[{"type":"function",` + tool + `}]}]}`)
+			req, err := parseResponses(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := gjson.GetBytes(buildChat(req, "m", "relay.example", false), "tools.0.function")
+			if f.Get("name").String() != "mcp__x__read" || f.Get("description").String() != "Read a file" || f.Get("parameters.properties.path.type").String() != "string" {
+				t.Fatalf("Chat function = %s", f.Raw)
+			}
+			if len(req.Tools) != 1 || !req.Tools[0].Strict {
+				t.Fatalf("lost strict: %+v", req.Tools)
+			}
+			res := Result{Parts: []Part{{Kind: ToolCall, ID: "c1", Name: f.Get("name").String(), Args: []byte(`{}`)}}}
+			call := gjson.GetBytes(render(provider.Responses, res, req), "output.0")
+			if call.Get("namespace").String() != "mcp__x" || call.Get("name").String() != "read" {
+				t.Fatalf("Responses call = %s", call.Raw)
+			}
+		})
+	}
+}
+
 func TestResponsesNestedFunctionAtChatRelay(t *testing.T) {
 	fresh(t)
 	srv, seen := relayOfEvery(t)
