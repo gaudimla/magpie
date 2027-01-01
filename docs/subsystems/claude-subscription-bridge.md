@@ -2534,6 +2534,17 @@ home now reads another sign-in. `TestClaudeToolResultsKeepTheSelectedAccount`
 holds both. The owner is an atomic
 pointer (`owned`), read by the run's reader without a lock.
 
+Tool results asking for another model — by name or routed there by a rule
+such as `compact` — are likewise never handed to a run waiting on another
+model (#12114): `serveSubscriptionAs` compares `run.model` against the
+request's Anthropic model id (`claudeModelOf`, `sameRunModel`), leaving the
+waiting run parked for its own model's results, and `branch` / `retryBranch`
+do not cut another model's live or shelved session, so the request goes on
+in a run of its own told the conversation as it has it.
+`TestClaudeToolResultsKeepTheRequestedModel`,
+`TestClaudeToolResultsMatchLocalModelAlias` and
+`TestClaudeBranchAndRetryBranchKeepTheRequestedModel` hold it.
+
 ### A conversation the client rewrote (#912)
 
 Some clients send a turn's conversation back changed. Alma takes the

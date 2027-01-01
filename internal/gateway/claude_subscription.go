@@ -3223,6 +3223,7 @@ type savedSession struct {
 	session  string
 	sessions []string // Claude Code's project folders it is saved in
 	owner    string
+	model    string // Anthropic's model id of the run whose session this is
 	conv     string // its conversation whatever the model (convKey)
 	key      string // where it is on the shelf (turnKey, or run:<token> at a stop)
 	// behind is where the conversation's next turn comes by when the run
@@ -3405,7 +3406,7 @@ func (b *subscriptionBridge) shelve(run *subscriptionRun, oneOff bool) {
 		return
 	}
 	key := run.idleKey
-	s := &savedSession{session: sid, sessions: sessions, owner: run.owned(), conv: run.convKey, key: key, behind: run.behindKey, loose: run.loose, tools: tools, at: run.idleAt, cachePrefix: run.cachePrefix, appended: run.appended, lean: run.lean, oneOff: oneOff}
+	s := &savedSession{session: sid, sessions: sessions, owner: run.owned(), model: run.model, conv: run.convKey, key: key, behind: run.behindKey, loose: run.loose, tools: tools, at: run.idleAt, cachePrefix: run.cachePrefix, appended: run.appended, lean: run.lean, oneOff: oneOff}
 	s.lines, s.lineSeq = run.keptLines()
 	if run.tui {
 		s.behindLine, s.behindMsg = run.behindLine, run.behindMsg
@@ -3447,7 +3448,7 @@ func (b *subscriptionBridge) shelveStopped(run *subscriptionRun, at time.Time, p
 	if old := b.shelf[key]; old != nil {
 		go old.discard()
 	}
-	s := &savedSession{session: sid, sessions: sessions, owner: run.owned(), conv: conv, key: key,
+	s := &savedSession{session: sid, sessions: sessions, owner: run.owned(), model: run.model, conv: conv, key: key,
 		backKey: backKey, backLine: backLine, backMsg: backMsg, told: told, under: under, started: started,
 		tools: tools, at: at, tui: tui, appended: appended, cachePrefix: prefix, lean: lean}
 	s.lines, s.lineSeq = lines, seq
@@ -3793,7 +3794,7 @@ func (b *subscriptionBridge) branch(req *Request, owner string) (*savedSession, 
 		at, seq, said, unread := find(run.lines)
 		sid, sessions, prefix := run.sessionID, slices.Clone(run.sessions), run.cachePrefix
 		// a run that ended is closed, its session kept as it left it
-		usable := (gone || !run.closed) && !run.rewound && run.lean == req.leanPrompt && !run.clientMarks && (run.tui || run.keepsPrint() || !wantTUI(req))
+		usable := (gone || !run.closed) && !run.rewound && run.lean == req.leanPrompt && !run.clientMarks && (run.tui || run.keepsPrint() || !wantTUI(req)) && sameRunModel(run.model, req.runModel())
 		unpasted := run.keepsPrint()
 		run.mu.Unlock()
 		if at == "" && len(unread) == 0 {
@@ -3801,7 +3802,7 @@ func (b *subscriptionBridge) branch(req *Request, owner string) (*savedSession, 
 		}
 		switch {
 		case !usable:
-			why = "the run is closed, taken back, or of another mode"
+			why = "the run is closed, taken back, or of another model or mode"
 		case sid == "" || len(sessions) == 0:
 			why = "the run has no session on disk"
 		case said != told:
@@ -3833,8 +3834,8 @@ func (b *subscriptionBridge) branch(req *Request, owner string) (*savedSession, 
 			continue
 		}
 		switch {
-		case s.lean != req.leanPrompt || !s.tui && wantTUI(req):
-			why = "the saved session is of another mode"
+		case s.lean != req.leanPrompt || !s.tui && wantTUI(req) || !sameRunModel(s.model, req.runModel()):
+			why = "the saved session is of another model or mode"
 		case said != told:
 			why = "the conversation before the reply isn't the one the saved session's run answered"
 		default:
@@ -3923,7 +3924,7 @@ func (b *subscriptionBridge) retryBranch(req *Request, owner string) *savedSessi
 		// the very turn, not one that goes on from it (follows): a turn
 		// whose reply the client has is no retry of it
 		busy := (gone || !run.closed) && run.rewinding == nil && !run.rewound && run.lean == req.leanPrompt &&
-			!run.clientMarks && (run.tui || run.keepsPrint() || !wantTUI(req)) && run.told == want && run.under == under
+			!run.clientMarks && (run.tui || run.keepsPrint() || !wantTUI(req)) && sameRunModel(run.model, req.runModel()) && run.told == want && run.under == under
 		sid, sessions, backLine, backMsg, appended, tui, prefix := run.sessionID, slices.Clone(run.sessions), run.backLine, run.backMsg, run.appended, run.tui, run.cachePrefix
 		unpasted := run.keepsPrint()
 		backKey := run.backKey
@@ -3964,7 +3965,7 @@ func (b *subscriptionBridge) retryBranch(req *Request, owner string) *savedSessi
 			started = s.at
 		}
 		if gone || sid == "" || conv == "" || !slices.Contains(keys, conv) || backLine == "" && backMsg == "" || len(sessions) == 0 ||
-			told != want || saidUnder != under || lean != req.leanPrompt || !tui && wantTUI(req) {
+			told != want || saidUnder != under || lean != req.leanPrompt || !tui && wantTUI(req) || !sameRunModel(s.model, req.runModel()) {
 			continue
 		}
 		if found != nil && !started.After(at) {
@@ -7643,9 +7644,23 @@ const (
 	runExpired     = "process expired"
 	noRunWaiting   = "no run waiting"
 	accountChanged = "account changed"
+	modelChanged   = "model changed"
 	// another request has the run's calls answered, or is answering them
 	answeredElsewhere = "answered by another request"
 )
+
+func (req *Request) runModel() string {
+	if req.ownModel != "" {
+		return req.ownModel
+	}
+	return req.Model
+}
+
+// sameRunModel reports whether a run started on runModel may serve a request
+// for wantModel. Either may be empty in tests with synthetic runs or requests.
+func sameRunModel(runModel, wantModel string) bool {
+	return runModel == "" || wantModel == "" || runModel == wantModel
+}
 
 // match is findRun, and how the results found their run (byExactID,
 // byRemap) or why none was found. The results are named by Claude Code's
@@ -7776,7 +7791,7 @@ func (b *subscriptionBridge) remap(req *Request, calls, fresh []Part, before map
 		runs = append(runs, run)
 	}
 	b.mu.Unlock()
-	model, under := req.Model, systemKey(req)
+	model, under := req.runModel(), systemKey(req)
 	why := noRunWaiting
 	var found *subscriptionRun
 	var ids []string            // the run's id for each of calls
@@ -7784,7 +7799,7 @@ func (b *subscriptionBridge) remap(req *Request, calls, fresh []Part, before map
 	for _, run := range runs {
 		run.mu.Lock()
 		shown, told, own := slices.Clone(run.shown), run.told, run.under == under
-		waiting := !run.closed && !run.parkedAt.IsZero() && (run.model == "" || model == "" || run.model == model)
+		waiting := !run.closed && !run.parkedAt.IsZero() && sameRunModel(run.model, model)
 		run.mu.Unlock()
 		if !waiting || len(shown) != len(calls) {
 			continue
@@ -9515,7 +9530,7 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 			req.Effort = e
 		}
 	}
-	req.Model, req.redone, req.begun = model, redo != "", again.begun
+	req.Model, req.ownModel, req.redone, req.begun = model, claudeModelOf(r, model), redo != "", again.begun
 	if req.clientCache != nil {
 		req.clientCache.report = func() { cacheReportReady(w, req) }
 	}
@@ -9711,6 +9726,9 @@ func (s *Server) serveSubscriptionAs(w http.ResponseWriter, r *http.Request, fro
 	}
 	if run != nil && run.lean != req.leanPrompt {
 		run, how = nil, "system prompt mode changed"
+	}
+	if run != nil && !sameRunModel(run.model, req.runModel()) {
+		run, how = nil, modelChanged+": the run was on "+run.model+", this request asks for "+req.runModel()
 	}
 	// Tool-call IDs find the process that made them, independently of the
 	// account routing selected. Continuing a different owner's process would

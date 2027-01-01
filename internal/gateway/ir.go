@@ -265,6 +265,10 @@ type Request struct {
 	// (claudeRunsFast), as Fast asked, where the account's model has it
 	// and its usage credits may be spent
 	claudeFast bool
+	// ownModel, for the Claude bridge, is the model's id at Anthropic
+	// (p.OwnModelID(model)), which a run keeps in subscriptionRun.model
+	// even when the user lists the model by a local id (SetModelID).
+	ownModel string
 	// envElsewhere: the caller's instructions name a working directory the
 	// Claude bridge's run is not in (a client on another computer, or in
 	// Windows with Claude Code in WSL), so the run's own prompt describes

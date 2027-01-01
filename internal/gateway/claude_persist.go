@@ -55,6 +55,7 @@ type shelfEntry struct {
 	Session    string          `json:"session"`
 	Sessions   []string        `json:"sessions"`
 	Owner      string          `json:"owner"`
+	Model      string          `json:"model,omitempty"`
 	Conv       string          `json:"conv"`
 	Key        string          `json:"key"`
 	Behind     string          `json:"behind,omitempty"`
@@ -134,7 +135,7 @@ func (b *subscriptionBridge) keepShelf() {
 		if gone || !s.saved() || !s.answered() || !time.Now().Before(s.expires()) {
 			continue
 		}
-		e := shelfEntry{Session: s.session, Sessions: s.sessions, Owner: s.owner, Conv: s.conv, Key: s.key,
+		e := shelfEntry{Session: s.session, Sessions: s.sessions, Owner: s.owner, Model: s.model, Conv: s.conv, Key: s.key,
 			Behind: s.behind, BehindTurn: s.behindTurn, BehindLine: s.behindLine, BehindMsg: s.behindMsg,
 			BackKey: s.backKey, BackLine: s.backLine, BackMsg: s.backMsg, Told: s.told, Under: s.under, Started: s.started,
 			At: s.at, Until: s.until, TUI: s.tui, Appended: s.appended, Lean: s.lean, OneOff: s.oneOff,
@@ -256,7 +257,7 @@ func (e shelfEntry) saved() *savedSession {
 			return nil
 		}
 	}
-	s := &savedSession{session: e.Session, sessions: e.Sessions, owner: e.Owner, conv: e.Conv, key: e.Key,
+	s := &savedSession{session: e.Session, sessions: e.Sessions, owner: e.Owner, model: e.Model, conv: e.Conv, key: e.Key,
 		behind: e.Behind, behindTurn: e.BehindTurn, behindLine: e.BehindLine, behindMsg: e.BehindMsg,
 		backKey: e.BackKey, backLine: e.BackLine, backMsg: e.BackMsg, told: e.Told, under: e.Under, started: e.Started,
 		at: e.At, until: e.Until, tui: e.TUI, appended: e.Appended, lean: e.Lean, oneOff: e.OneOff, cachePrefix: cachePrefix{e.Cache.Count, e.Cache.Floor, e.Cache.TTL}}
@@ -463,7 +464,7 @@ func (b *subscriptionBridge) keepBeforeTurn(run *subscriptionRun, req *Request, 
 		conv = keys[len(keys)-1]
 	}
 	now := time.Now()
-	s := &savedSession{session: cut, sessions: sessions, owner: owner, conv: conv, key: key, tools: tools,
+	s := &savedSession{session: cut, sessions: sessions, owner: owner, model: run.model, conv: conv, key: key, tools: tools,
 		at: now, tui: tui, appended: appended, cachePrefix: prefix, lean: lean}
 	// the calls whose lines the copy has: the turn's own were cut off
 	if lines, seq := run.keptLines(); len(lines) > 0 {
