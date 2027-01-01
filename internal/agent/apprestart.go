@@ -215,12 +215,29 @@ func absArg(f string) bool {
 		('a' <= f[0]|0x20 && f[0]|0x20 <= 'z')
 }
 
-// appProcs are those of ps, processes of the executable exe, that are the
-// app's own, not a script run on it (runsScript).
+// macAppExtension is an extension of the app whose main executable is exe.
+// Finder keeps WorkBuddy's Finder Sync extension running after the app
+// quits (#12150). Match the executable under this bundle, not an argument
+// naming an extension. Both the bundle and the extension may have spaces.
+func macAppExtension(cmd, exe string) bool {
+	before, _, ok := strings.Cut(strings.TrimPrefix(cmd, `"`), ".appex/Contents/MacOS/")
+	if !ok {
+		return false
+	}
+	bundle, _, ok := strings.Cut(exe, "/Contents/MacOS/")
+	if !ok {
+		return false
+	}
+	name, ok := strings.CutPrefix(before, bundle+"/Contents/PlugIns/")
+	return ok && name != "" && !strings.Contains(name, "/")
+}
+
+// appProcs keeps the app and its helpers, not scripts run on its own
+// executable or macOS app extensions that run independently.
 func appProcs(ps []runningProc, exe string) []runningProc {
 	var out []runningProc
 	for _, p := range ps {
-		if !runsScript(p.cmd, exe) {
+		if !macAppExtension(p.cmd, exe) && !runsScript(p.cmd, exe) {
 			out = append(out, p)
 		}
 	}
@@ -624,10 +641,8 @@ func waitGone(ctx context.Context, r restartable, limit time.Duration) bool {
 	}
 }
 
-// reopenBundle quits the app at bundle, as ⌘Q does, waits for every
-// process under it to end, but for a script run on its executable exe,
-// which may outlive it by design (runsScript), and opens it again
-// (codex_app.go's way).
+// reopenBundle quits the app at bundle, as ⌘Q does, waits for the app
+// and its helpers to end (appProcs), and opens it again.
 func reopenBundle(ctx context.Context, a *Agent, bundle, exe string) error {
 	if err := appQuit(ctx, bundle); err != nil {
 		return restartErr(noticeRestartAsk, a)

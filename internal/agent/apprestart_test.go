@@ -497,6 +497,10 @@ func TestWorkBuddySidecarOutlivesQuitOnMac(t *testing.T) {
 					{2 * time.Hour, exe + " " + bundle + "/Contents/Resources/app.asar/main/sidecar-entry.js --token 4f1c --control-pipe-uuid 9a7e"},
 					{2 * time.Hour, exe + " " + bundle + "/Contents/Resources/app.asar.unpacked/cli/bin/codebuddy --prewarm --prewarm-id wb-pool-1762300000000-a1b2c3"},
 				}
+				// Finder keeps the extension running after WorkBuddy quits (#12150).
+				if b.id == "workbuddy" {
+					ps = append(ps, runningProc{2 * time.Hour, bundle + `/Contents/PlugIns/WorkBuddyFinderSync.appex/Contents/MacOS/WorkBuddyFinderSync -AppleLanguages ("zh-Hans-CN")`})
+				}
 				if alive {
 					ps = append(ps,
 						runningProc{up, exe},
@@ -555,6 +559,25 @@ func TestWorkBuddySidecarOutlivesQuitOnMac(t *testing.T) {
 				t.Fatal("still offered after the restart")
 			}
 		})
+	}
+}
+
+// Only the extension's own process can outlive the quit. The main process
+// and helpers still count, even with an extension path in an argument.
+func TestAppProcsKeepBundleHelpers(t *testing.T) {
+	const base = "/Applications/Some App.app/Contents/"
+	const exe = base + "MacOS/Electron"
+	const extension = base + "PlugIns/Finder Sync.appex/Contents/MacOS/Finder Sync"
+	ps := []runningProc{
+		{cmd: exe + " --extension=" + extension},
+		{cmd: base + "Frameworks/Some Helper.app/Contents/MacOS/Some Helper --type=renderer"},
+		{cmd: base + "PlugIns/Service.bundle/Contents/MacOS/Service"},
+		{cmd: base + "Frameworks/Helper.appex/Contents/MacOS/Helper"},
+		{cmd: extension + " -AppleLanguages (en)"},
+		{cmd: `"` + extension + `" -AppleLanguages (en)`},
+	}
+	if got := appProcs(ps, exe); !slices.Equal(got, ps[:4]) {
+		t.Fatalf("waiting for %v, want %v", got, ps[:4])
 	}
 }
 
