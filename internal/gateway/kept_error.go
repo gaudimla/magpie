@@ -64,8 +64,9 @@ func writeVendorErrorFrom(w http.ResponseWriter, proto, upstream provider.Protoc
 		}
 		h.retellAs(msg, told)
 		h.noRetry = strings.EqualFold(strings.TrimSpace(res.Header.Get("X-Should-Retry")), "false")
-		if h.noRetry && remoteSessionCap(p, res.StatusCode, body) {
-			// The SDK should not retry a new conversation either.
+		if h.noRetry && (remoteSessionCap(p, res.StatusCode, body) || res.StatusCode == http.StatusBadGateway && provider.ServedPage(msg)) {
+			// A declined web page, as a remote session cap, must also tell
+			// the downstream gateway or SDK not to retry the request.
 			h.header.Set("X-Should-Retry", "false")
 		}
 		if bodyArrivalTimeout(res.StatusCode, body) {

@@ -1801,8 +1801,9 @@ func (p *Provider) fixV1(ctx context.Context, base, at string) string {
 // endpoint there: a POST of an empty body to base/chat/completions (or
 // /responses) that is answered with anything but 404, 405 or a web page
 // served 200 — a 400 for the missing model, a 401 for the key — names a
-// route that exists. A request that fails to connect says nothing, and is
-// taken as the URL being right.
+// route that exists. A request that fails to connect, or a recognized WAF
+// page that declines further tries, says nothing about the route's absence
+// and is taken as the URL being right.
 func (p *Provider) servesAtBase(ctx context.Context, base string) bool {
 	for _, e := range []struct{ at, end string }{{p.Base(Chat), "/chat/completions"}, {p.Base(Responses), "/responses"}} {
 		if strings.TrimRight(strings.TrimSpace(e.at), "/") != base {
@@ -1831,6 +1832,9 @@ func (p *Provider) servesAtBase(ctx context.Context, base string) bool {
 		res.Body.Close()
 		cancel()
 		if res.StatusCode == http.StatusBadGateway && ServedPage(string(b)) {
+			if strings.EqualFold(strings.TrimSpace(res.Header.Get("X-Should-Retry")), "false") {
+				return true // a WAF refusal says nothing about the API's absence
+			}
 			continue
 		}
 		if res.StatusCode != http.StatusNotFound && res.StatusCode != http.StatusMethodNotAllowed {

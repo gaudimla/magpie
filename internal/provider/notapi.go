@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
+
+	"golang.org/x/net/html"
 
 	"github.com/yetone/magpie/internal/lazyre"
 )
@@ -24,7 +27,9 @@ import (
 // answer said a model answered while nothing reached the API (Neo on
 // Discord: a relay's Gemini models were green, the relay logged no
 // request, and Antigravity couldn't use them). Read as a 502, it is a
-// failure like any other before the reply begins. Only the reply's first
+// failure like any other before the reply begins, except a recognized bixi
+// WAF page, which declines further tries for this request (#12205).
+// Only the reply's first
 // bytes are looked at, which a stream waits for anyway; a read that fails
 // is left to the reader, as it was. name prefixes the reason, for a caller
 // that doesn't put the provider's name before it.
@@ -34,7 +39,7 @@ func NotAnAPIReply(res *http.Response, name string) *http.Response {
 	}
 	ct := strings.ToLower(res.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "text/html") {
-		return asBadGateway(res, name, servedPage(res, ct))
+		return asPageError(res, name, ct)
 	}
 	br := bufio.NewReaderSize(res.Body, 4<<10)
 	res.Body = bufferedBody{br, res.Body}
@@ -50,7 +55,7 @@ func NotAnAPIReply(res *http.Response, name string) *http.Response {
 	head = bytes.TrimLeft(head, " \t\r\n\ufeff")
 	switch {
 	case len(head) > 0 && head[0] == '<' && HTMLStart.Match(head) && !strings.Contains(ct, "xml"):
-		return asBadGateway(res, name, servedPage(res, ct))
+		return asPageError(res, name, ct)
 	case strings.Contains(ct, "json") && len(head) > 0 && head[0] != '{' && head[0] != '[' && !EventsStart(head):
 		b, _ := io.ReadAll(io.LimitReader(res.Body, 1<<10))
 		s := strings.TrimSpace(string(b))
@@ -85,21 +90,70 @@ const pageWhy = " with a web page ("
 // answers a path its API isn't at (missingV1).
 func ServedPage(msg string) bool { return strings.Contains(msg, pageWhy) }
 
-// servedPage says what a page served in place of a reply was, by its
-// title, and for a firewall's block page what to do about it.
-func servedPage(res *http.Response, ct string) string {
-	b, _ := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+// bixiPageHint explains the recognized WAF page without an account or IP
+// diagnosis. Its title is not included: legacy error readers classify words.
+const bixiPageHint = "the upstream WAF returned a block or verification page; this candidate will not be retried for this request"
+
+// Without the dedicated header, both the real script's host/path and its
+// flag assignment are needed: mentioning either in a page is not a block.
+var bixiFlag = lazyre.New(`(?:^|[^A-Za-z0-9_$])rgv587_flag\s*=\s*[^=> \t\r\n]`)
+
+func bixiPageBody(b []byte) bool {
+	if !bixiFlag.Match(b) {
+		return false
+	}
+	z := html.NewTokenizer(bytes.NewReader(b))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return false
+		case html.StartTagToken, html.SelfClosingTagToken:
+			t := z.Token()
+			if t.Data != "script" {
+				continue
+			}
+			for _, a := range t.Attr {
+				if a.Key != "src" {
+					continue
+				}
+				// The first src wins, including an invalid or empty one.
+				if !strings.ContainsAny(a.Val, " \t\r\n<>\"'") {
+					u, err := url.Parse(a.Val)
+					if err == nil && u.User == nil && (u.Scheme == "" || strings.EqualFold(u.Scheme, "http") || strings.EqualFold(u.Scheme, "https")) && strings.EqualFold(u.Host, "bixi.alicdn.com") && strings.HasPrefix(u.Path, "/punish/") {
+						return true
+					}
+				}
+				break
+			}
+		}
+	}
+}
+
+// asPageError says what a page served in place of a reply was, by its
+// title. A recognized bixi page carries a request-local no-retry hint,
+// not an account or IP diagnosis. An incomplete body sample is unknown.
+func asPageError(res *http.Response, name, ct string) *http.Response {
+	b, err := io.ReadAll(io.LimitReader(res.Body, 64<<10))
+	bixi := strings.TrimSpace(res.Header.Get("Bxpunish")) == "1" || err == nil && bixiPageBody(b)
 	if ct == "" {
 		ct = "no Content-Type"
 	}
 	why := "answered " + res.Status + pageWhy + strings.TrimSpace(strings.SplitN(ct, ";", 2)[0]) + "), not an API reply"
-	if t := PageTitle(b); t != "" {
-		why += ": “" + t + "”"
+	if !bixi {
+		if t := PageTitle(b); t != "" {
+			why += ": “" + t + "”"
+		}
 	}
-	if EdgeBlocked(b) {
+	if bixi {
+		why += " — " + bixiPageHint
+	} else if EdgeBlocked(b) {
 		why += " — " + BlockedHint
 	}
-	return why
+	out := asBadGateway(res, name, why)
+	if bixi {
+		out.Header.Set("X-Should-Retry", "false")
+	}
+	return out
 }
 
 // asBadGateway is res as the 502 it stands for, saying why in an error
@@ -143,7 +197,7 @@ func AsBadGateway(res *http.Response, name, why string) *http.Response {
 // nothing told the user why (sarosaka1023 on X). do sends a request as
 // req was sent.
 func RetryMissingV1(p Provider, proto Protocol, req *http.Request, res *http.Response, do func(*http.Request) (*http.Response, error)) (*http.Response, error) {
-	if res == nil || res.StatusCode != http.StatusBadGateway || res.Body == nil || req == nil {
+	if res == nil || res.StatusCode != http.StatusBadGateway || res.Body == nil || req == nil || strings.EqualFold(strings.TrimSpace(res.Header.Get("X-Should-Retry")), "false") {
 		return res, nil
 	}
 	base := p.v1Missable(proto)
@@ -175,6 +229,10 @@ func RetryMissingV1(p Provider, proto Protocol, req *http.Request, res *http.Res
 		return res, nil
 	}
 	got = NotAnAPIReply(got, "")
+	if got.StatusCode == http.StatusBadGateway && strings.EqualFold(strings.TrimSpace(got.Header.Get("X-Should-Retry")), "false") {
+		res.Body.Close()
+		return got, nil // keep a WAF on the repair, without inferring an API there
+	}
 	if got.StatusCode < 300 {
 		p.setV1(base)
 		return got, nil

@@ -49,6 +49,9 @@ type Result struct {
 	// modelGone: the vendor said it serves this key not the model asked,
 	// on any API (modelUnservedHere), so another model may be asked
 	modelGone bool
+	// noRetry keeps the response's directive apart from its error words,
+	// so a page title cannot rule out a model test's /v1 repair.
+	noRetry bool
 	// Queued is the vendor's queue message when a plugin's model was
 	// queued instead of answered (Qoder's "queued the request for ...").
 	// The model is served, so the test is OK: it waits where an agent's
@@ -1453,6 +1456,9 @@ func probe(ctx context.Context, p Provider, proto Protocol, url string, body []b
 
 func probeRetried(ctx context.Context, p Provider, proto Protocol, url string, body []byte, model string, wait time.Duration) Result {
 	r := probeAt(ctx, p, proto, url, body, model, wait)
+	if r.Status == http.StatusBadGateway && r.noRetry {
+		return r // a WAF page is not evidence of a base missing /v1
+	}
 	page := r.Status == http.StatusBadGateway && ServedPage(r.Error)
 	if r.Status != http.StatusNotFound && !page {
 		return r
@@ -1466,6 +1472,9 @@ func probeRetried(ctx context.Context, p Provider, proto Protocol, url string, b
 	// as well
 	if base, at, ok := p.missingV1(proto, url); ok {
 		v := probeAt(ctx, p, proto, at, body, model, wait)
+		if v.Status == http.StatusBadGateway && v.noRetry {
+			return v // a WAF on the repair replaces the first site's page
+		}
 		if v.OK {
 			p.setV1(base)
 			v.V1 = base + "/v1"
@@ -1726,6 +1735,7 @@ func probeOnce(ctx context.Context, p Provider, proto Protocol, url string, body
 	}
 	defer res.Body.Close()
 	r.Status = res.StatusCode
+	r.noRetry = strings.EqualFold(strings.TrimSpace(res.Header.Get("X-Should-Retry")), "false")
 	if res.StatusCode >= 200 && res.StatusCode < 300 {
 		// a stream is answered 200 before the model has said anything, and
 		// can still fail in it: read on to its first word or its error
