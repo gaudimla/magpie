@@ -10272,6 +10272,9 @@ func (s *Server) forwardOnce(ctx context.Context, p provider.Provider, to provid
 	if v := mistralAffinity(p, in, conv.Session); v != "" {
 		req.Header.Set(mistralAffinityHeader, v)
 	}
+	if v := fireworksAffinity(&p, req, in, body, namedSession); v != "" {
+		req.Header.Set(fireworksAffinityHeader, v)
+	}
 	if v := commandCodeSession(p, in, body, namedSession, conv.Session); v != "" {
 		req.Header.Set(provider.CommandCodeSessionHeader, v)
 	}
@@ -13988,6 +13991,34 @@ func mistralAffinity(p provider.Provider, in http.Header, session string) string
 		return ""
 	}
 	sum := sha256.Sum256([]byte("mistral-affinity\x00" + session))
+	return hex.EncodeToString(sum[:16])
+}
+
+// Fireworks routes a session to the replica holding its prompt cache
+// (docs.fireworks.ai/guides/prompt-caching, #12139). Check the URL of
+// this call: a preset can have one of its APIs pointed at a relay.
+const fireworksAffinityHeader = "X-Session-Affinity"
+
+func fireworksAffinity(p *provider.Provider, req *http.Request, in http.Header, body []byte, session string) string {
+	u := req.URL
+	if u.Scheme != "https" || !strings.EqualFold(u.Hostname(), "api.fireworks.ai") || u.Port() != "" && u.Port() != "443" || p.Account != nil || p.IsRemoteMagpie() {
+		return ""
+	}
+	switch u.Path {
+	case "/inference/v1/chat/completions", "/inference/v1/messages", "/inference/v1/responses":
+	default:
+		return ""
+	}
+	// Keep the caller's routing hint, and don't compete with a cache
+	// key or user already on the wire. User-configured headers win in Sign.
+	if v := strings.TrimSpace(in.Get(fireworksAffinityHeader)); v != "" {
+		return v
+	}
+	if session == "" || topView(body, cacheKeyField).Exists() || topView(body, "user").Exists() {
+		return ""
+	}
+	// A named agent session, never its raw id or a guess from the prompt.
+	sum := sha256.Sum256([]byte("fireworks-affinity\x00" + session))
 	return hex.EncodeToString(sum[:16])
 }
 
