@@ -4218,6 +4218,10 @@ type holdWriter struct {
 	// thinking: the reply has reasoned but said nothing yet, which a
 	// refusal may still end: held longer (holdThinking)
 	thinking bool
+	// Claude can report a rising token estimate with no reasoning text.
+	// It has started for firstWait, but has no first content to time yet.
+	thinkEstimate int
+	thinkProgress bool
 	// thinkingShown: the model's vendor never refuses after reasoning
 	// (refusesAfterThinking), or the member has gone on from its thinking
 	// to an answer enough times running (holdsThinking), so its reasoning
@@ -5015,6 +5019,9 @@ func (h *holdWriter) scan() {
 		kind, status, msg := streamEvent(rest[:end])
 		switch kind {
 		case eventLead:
+			if h.firstWait > 0 && h.thinking && !h.thinkProgress && bodyHas(rest[:end], "estimated_tokens") {
+				h.noteThinkingProgress(rest[:end])
+			}
 			continue
 		case eventBlank, eventCompacted:
 			h.spoke = true
@@ -5024,6 +5031,9 @@ func (h *holdWriter) scan() {
 			h.buffered = true
 			continue
 		case eventThinking:
+			if h.thinkEstimate > 0 && !h.thinkProgress && thinkingBlock(rest[:end]) {
+				h.thinkEstimate = 0 // do not pair estimates from different blocks
+			}
 			if h.thinkingShown && !h.wantWhole {
 				h.thoughtThrough = h.hold
 				h.flow()
@@ -5114,7 +5124,7 @@ func (h *holdWriter) scan() {
 	}
 	// a group that asks the next member when one is slow to start holds
 	// the stream until then, for nothing of it to have reached the agent
-	waiting := h.firstWait > 0 && h.first.first == 0
+	waiting := h.firstWait > 0 && h.first.first == 0 && !h.thinkProgress
 	if waiting {
 		longest = max(longest, h.firstWait+time.Second)
 	}
@@ -5978,11 +5988,32 @@ func (h *holdWriter) endStuck(quiet time.Duration) {
 	}
 }
 
+// noteThinkingProgress reads a Messages progress beat (#5390, #12103).
+// Only a rise between positive estimates shows work: a block start,
+// pings and a repeated estimate must still allow a slow try to fail over.
+// The reasoning stays held for a refusal; this doesn't set TTFT.
+func (h *holdWriter) noteThinkingProgress(ev []byte) {
+	var v struct {
+		Type  string `json:"type"`
+		Delta struct {
+			Type      string `json:"type"`
+			Estimated int    `json:"estimated_tokens"`
+		} `json:"delta"`
+	}
+	if json.Unmarshal(eventData(ev), &v) != nil || v.Type != "content_block_delta" || v.Delta.Type != "thinking_delta" {
+		return
+	}
+	if n := v.Delta.Estimated; n > h.thinkEstimate {
+		h.thinkProgress = h.thinkEstimate > 0
+		h.thinkEstimate = n
+	}
+}
+
 // started says whether the try has begun its reply, or ended, as far as
-// watch need know: its first content, anything sent on to the agent,
+// watch need know: its first content or thinking progress, anything sent,
 // a failure, or a reply that isn't streamed.
 func (h *holdWriter) started() bool {
-	return h.first.first != 0 || h.passing || h.ended || h.failure != 0 || h.whole || h.status >= 400
+	return h.first.first != 0 || h.thinkProgress || h.passing || h.ended || h.failure != 0 || h.whole || h.status >= 400
 }
 
 // endedIncomplete says a Responses event ends its reply cut short —
