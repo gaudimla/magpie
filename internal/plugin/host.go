@@ -1610,7 +1610,7 @@ func startWith(ctx context.Context, bun string, search *crashSearch) (*host, boo
 		}()
 	}
 	// what the host is about to load from, for noteFiles to rebase on
-	seen, seenParts := seenStampParts()
+	_, seenParts := seenStampParts()
 	// the host outlives the request that started it
 	proxy := hostProxy(env()) // what bunCommand gives it
 	cmd := bunCommand(context.Background(), bun, settings.Dir(), "run", "--preload", opens, js)
@@ -1704,7 +1704,7 @@ func startWith(ctx context.Context, bun string, search *crashSearch) (*host, boo
 		// would hold Bun's import of it, and every plugin with it: it is
 		// left out until it can be read, which changes pathsStamp and
 		// starts the host again
-		if why := Held(Target(e.Spec)); why != "" {
+		if why, _ := pathHold(Target(e.Spec), true); why != "" {
 			held = append(held, Loaded{Spec: e.Spec, Error: why})
 			continue
 		}
@@ -1770,7 +1770,7 @@ func startWith(ctx context.Context, bun string, search *crashSearch) (*host, boo
 	}
 	res.Plugins = append(res.Plugins, held...)
 	h.loaded = res.Plugins
-	noteFiles(res.Plugins, seen, seenParts, h.started)
+	noteFiles(res.Plugins, seenParts, h.started)
 	noteLoaded(res.Plugins)
 	noteHanded(opts)
 	noteTools(res.Plugins)

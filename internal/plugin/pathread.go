@@ -63,9 +63,13 @@ var ErrPathHeld = errors.New("its files can't be read now")
 type pathGate struct {
 	busy    chan struct{} // closed when the read under way comes back; nil with none
 	started time.Time
-	told    bool              // the hold is logged
-	reads   int               // reads started, for the tests
-	last    map[string]answer // each read's last answer, by key
+	told    bool // the hold is logged
+	// A host that left the plugin out of init needs to try again when
+	// this read returns, even if the files haven't changed (#12134).
+	skipped   bool
+	recovered int
+	reads     int               // reads started, for the tests
+	last      map[string]answer // each read's last answer, by key
 }
 
 type answer struct {
@@ -129,6 +133,10 @@ func startRead[T any](g *pathGate, target, key string, read func() (T, error)) (
 			g.last[key] = answer{v, err}
 		}
 		g.busy = nil
+		if g.skipped {
+			g.skipped = false
+			g.recovered++
+		}
 		if g.told {
 			g.told = false
 			log.Printf("plugin %s can be read again", target)
@@ -171,13 +179,27 @@ func lastAnswer[T any](g *pathGate, target, key string) (T, error) {
 // nothing has tried): a read of it has been under way longer than magpie
 // waits for one.
 func Held(target string) string {
+	why, _ := pathHold(target, false)
+	return why
+}
+
+// pathHold also counts the reads that came back after a host skipped the
+// plugin. At startup the check and the decision to skip are one: the read
+// can finish as soon as the lock is released.
+func pathHold(target string, starting bool) (why string, recovered int) {
 	pathGates.Lock()
 	defer pathGates.Unlock()
 	g := pathGates.m[target]
-	if g == nil || g.busy == nil || time.Since(g.started) < waitForPath() {
-		return ""
+	if g == nil {
+		return "", 0
 	}
-	return heldWhy(target)
+	if g.busy == nil || time.Since(g.started) < waitForPath() {
+		return "", g.recovered
+	}
+	if starting {
+		g.skipped = true
+	}
+	return heldWhy(target), g.recovered
 }
 
 // heldWhy is what the user can do about a read of target that doesn't

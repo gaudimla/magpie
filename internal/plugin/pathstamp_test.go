@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,6 +94,115 @@ func TestPathPluginEditRestartsTheHost(t *testing.T) {
 	write("src/index.js", `export default async () => ({ v: 4 })`, then.Add(4*time.Minute))
 	if stale() {
 		t.Fatal("a plugin turned off was edited, and the host was started again")
+	}
+}
+
+// A late read isn't an edit (#12134), whether the host loaded the plugin
+// or it runs in magpie alone. Still pick up a real edit after the read.
+func TestSlowPathReadLeavesTheHost(t *testing.T) {
+	for _, kind := range []string{"provider", "middleware", "skipped at startup", "loaded during hold", "edited", "deleted", "manifest removed", "replaced"} {
+		t.Run(kind, func(t *testing.T) {
+			storeSandbox(t)
+			dir := t.TempDir()
+			main := filepath.Join(dir, "index.js")
+			pkg := `{"main":"./index.js"}`
+			if kind == "middleware" {
+				pkg = `{"magpie":{"middleware":"./index.js"}}`
+			}
+			put(t, dir, "package.json", pkg)
+			put(t, dir, "index.js", "export default {}")
+			if InMagpieOnly(dir) != (kind == "middleware") {
+				t.Fatal("wrong fixture kind")
+			}
+			b, _ := json.Marshal(List{Plugins: []Entry{{Spec: dir}}})
+			writeList(t, string(b))
+			every, prev := pathsEvery, hostStale.Swap(false)
+			pathsEvery = 0
+			t.Cleanup(func() { pathsEvery = every; hostStale.Store(prev); forgetFiles() })
+			if kind == "provider" {
+				noteFiles([]Loaded{{Spec: dir, Files: []string{main}}}, nil, time.Now())
+			}
+			checkList()
+			hostStale.Store(false)
+			before, seen := epoch(), SeenStampNow()
+			_, parts := seenStampParts()
+			release := make(chan struct{})
+			restore := PathWaitForTest(20 * time.Millisecond)
+			defer func() {
+				if release != nil {
+					restore()
+					close(release)
+				}
+			}()
+			_, err := OnPath(dir, "slow", func() (string, error) { <-release; return "", nil })
+			if !errors.Is(err, ErrPathHeld) || Held(dir) == "" {
+				t.Fatalf("read wasn't held: %v", err)
+			}
+			pathGates.Lock()
+			done := pathGates.m[dir].busy
+			pathGates.Unlock()
+			if SeenStamp() == seen {
+				t.Error("a rule pack can't tell the plugin is held")
+			}
+			skipped := kind == "skipped at startup"
+			if skipped {
+				why, _ := pathHold(dir, true)
+				if why == "" {
+					t.Error("the host didn't skip the plugin")
+				}
+				noteFiles([]Loaded{{Spec: dir, Error: why}}, parts, time.Now())
+			}
+			since := time.Now().Add(time.Minute)
+			switch kind {
+			case "loaded during hold", "edited", "deleted", "manifest removed", "replaced":
+				noteFiles([]Loaded{{Spec: dir, Files: []string{main}}}, parts, since)
+			}
+			restart := skipped
+			switch kind {
+			case "edited", "replaced":
+				fi, err := os.Stat(main)
+				if err != nil {
+					t.Fatal(err)
+				}
+				put(t, dir, "index.js", "export default {changed:true}")
+				at := since.Add(time.Minute)
+				if kind == "replaced" {
+					at = fi.ModTime()
+				}
+				if err := os.Chtimes(main, at, at); err != nil {
+					t.Fatal(err)
+				}
+				restart = true
+			case "deleted", "manifest removed":
+				file := main
+				if kind == "manifest removed" {
+					file = filepath.Join(dir, "package.json")
+				}
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+				restart = true
+			}
+			checkList()
+			late := hostStale.Swap(false)
+			restore()
+			close(release)
+			<-done
+			release = nil
+			checkList()
+			if back := hostStale.Swap(false); late || back != restart || (epoch() != before) != restart {
+				t.Errorf("host stale while held %v, after recovery %v (want %v)", late, back, restart)
+			}
+			if checkList() || hostStale.Swap(false) {
+				t.Error("a recovery restarted the host twice")
+			}
+			if kind == "provider" {
+				put(t, dir, "index.js", "export default {changed:true}")
+				if !checkList() || !hostStale.Swap(false) || checkList() {
+					t.Fatal("an edit must invalidate the host once")
+				}
+			}
+		})
 	}
 }
 

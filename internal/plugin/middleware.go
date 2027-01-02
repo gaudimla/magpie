@@ -57,10 +57,16 @@ func ListStamp() string { return listStampHeld() }
 // SeenStamp changes when plugins.json, what is installed, or a plugin added
 // by its path does. A request looks once: SeenStampNow is for what compares
 // it from before a step with after.
-func SeenStamp() string { return seenStampHeld() }
+func SeenStamp() string {
+	ls := listStampHeld()
+	return ls + "|" + pathsStampPartsAt(ls).all
+}
 
 // SeenStampNow is SeenStamp looked at now, whatever the request holds.
-func SeenStampNow() string { return seenStamp() }
+func SeenStampNow() string {
+	ls := listStamp()
+	return ls + "|" + pathsStampPartsAt(ls).all
+}
 
 // OptionsExample is the options a plugin at target suggests, from its
 // package.json's magpie.options: what its options editor starts from
