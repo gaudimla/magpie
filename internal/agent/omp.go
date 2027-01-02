@@ -207,7 +207,7 @@ func OmpPluginsDir(a *Agent, home string) string {
 
 func omp(home string) *Agent {
 	dir, shared := ompDir(home)
-	a := ompAt(here(home), dir, func() ompProviderEntry { return ompProvider() })
+	a := ompAt(here(home), dir, func() string { return ompVersion() })
 	// Pi's folder is no sign of omp: its config.yml or its command is
 	a.dirShared = shared
 	return a
@@ -241,7 +241,7 @@ func ompProfiles(home string) []*Agent {
 	sort.Strings(names)
 	var out []*Agent
 	for _, name := range names {
-		a := ompAt(here(home), filepath.Join(root, "profiles", name, "agent"), func() ompProviderEntry { return ompProvider() })
+		a := ompAt(here(home), filepath.Join(root, "profiles", name, "agent"), func() string { return ompVersion() })
 		a.ID, a.Name = "omp#"+name, "omp · "+name
 		// the default row keeps omp's name, its command and its own lists
 		a.Aliases, a.UA, a.Bin = nil, nil, ""
@@ -260,15 +260,14 @@ func ompProfiles(home string) []*Agent {
 // models offer xhigh rather than a max an older omp would refuse.
 func ompIn(at place) *Agent {
 	dir := at.join(".omp", "agent")
-	return ompAt(at, dir, func() ompProviderEntry { return ompProviderAt(at.gw(), at.ompVersion(dir)) })
+	return ompAt(at, dir, func() string { return at.ompVersion(dir) })
 }
 
 // what Check says of a default role enabledModels leaves out (#1769)
 var noticeOmpLeftOut = newNotice("omp's enabledModels ({file}) leaves out {model}, so new sessions start on another of its models.")
 
-// ompAt is omp with its agent folder at dir, magpie's entry in its
-// models.yml being entry's.
-func ompAt(at place, dir string, entry func() ompProviderEntry) *Agent {
+// ompAt is omp with its agent folder at dir and the version that reads it.
+func ompAt(at place, dir string, version func() string) *Agent {
 	// omp reads the .yml and falls back to the .yaml
 	pick := func(name string) string {
 		yml := filepath.Join(dir, name+".yml")
@@ -282,7 +281,8 @@ func ompAt(at place, dir string, entry func() ompProviderEntry) *Agent {
 	// magpie's entry, on the protocol picked, laid over the one in the
 	// models file at path (ompKept), an api the user typed there kept
 	ompProvider := func(path string) any {
-		return ompKept(path, ompSamplingKept(path, ompRemoteCompactionKept(path, ompAPIKept(path, ompOn(entry(), ompProtocol(protocol))))))
+		e := ompProviderFor(at.gw(), version(), path, ompProtocol(protocol))
+		return ompKept(path, ompSamplingKept(path, ompRemoteCompactionKept(path, e)))
 	}
 	path := pick("config")
 	// the entries of enabledModels a sync took out (scope_gone.go)
@@ -829,6 +829,12 @@ func ompProvider() ompProviderEntry { return ompProviderAt(gateway.URL(), ompVer
 // ompProviderAt is ompProvider for an omp of version (as ompVersion) that
 // reaches the gateway at gw.
 func ompProviderAt(gw, version string) ompProviderEntry {
+	return ompProviderFor(gw, version, "", "")
+}
+
+// ompProviderFor also takes the protocol picked in omp's row and the
+// provider API kept in the models file at path, when writing one.
+func ompProviderFor(gw, version, path, on string) ompProviderEntry {
 	takesMax := ompTakesMax(version)
 	takesImageCountBudget := version != "" && !Newer(ompImageCountBudgetSince, version)
 	compacts := ompCompactsNatively(version)
@@ -924,7 +930,43 @@ func ompProviderAt(gw, version string) ompProviderEntry {
 	if key := keyAt(gw); key != gateway.Token || len(images) > 0 {
 		e.Auth, e.APIKey = "apiKey", key
 	}
+	if path != "" {
+		e = ompAPIKept(path, ompOn(e, on))
+	}
+	// omp checks input before sending a recording (#12191). Use the API
+	// it will actually ask on, after any protocol pick. The image role's
+	// models follow the chat models and take no audio.
+	for i := range shared {
+		if !slices.Contains(shared[i].InputModalities, "audio") {
+			continue
+		}
+		m := &e.Models[i]
+		api := m.API
+		if api == "" {
+			api = e.API
+		}
+		if ompSendsAudio(version, api) {
+			if len(m.Input) == 0 {
+				m.Input = []string{"text"}
+			}
+			m.Input = append(m.Input, "audio")
+		}
+	}
 	return e
+}
+
+// ompSendsAudio follows pi-ai's encoders: openai-shared.ts for Responses,
+// openai-completions.ts for Chat and google-shared.ts for Gemini.
+func ompSendsAudio(version, api string) bool {
+	switch api {
+	case "openai-responses":
+		return !Newer("19.6.0", version)
+	case "openai-completions":
+		return !Newer("19.8.0", version)
+	case "google-generative-ai":
+		return !Newer("19.8.15", version)
+	}
+	return false
 }
 
 // ompImageCountBudgetSince is the first omp whose custom model schema takes

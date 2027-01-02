@@ -1428,7 +1428,7 @@ func wslAgentsOf(ds []distro) []*Agent {
 			k.id, k.name = "omp#"+name, "omp · "+name
 			k.in = func(at place) *Agent {
 				dir := at.join(".omp", "profiles", name, "agent")
-				return ompAt(at, dir, func() ompProviderEntry { return ompProviderAt(at.gw(), at.ompVersion(dir)) })
+				return ompAt(at, dir, func() string { return at.ompVersion(dir) })
 			}
 			out = append(out, wslAgent(k, d))
 		}
