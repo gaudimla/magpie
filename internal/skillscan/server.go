@@ -165,11 +165,15 @@ type Run struct {
 	Pinned  bool   // an exact version, or a commit
 }
 
-// Runner reads a package runner's line, under cmd /c too. ok is false
+// Runner reads a package runner's line, under cmd /c or a shell's
+// positional-argument forwarding wrapper too. ok is false
 // for any other command, and for a runner given a folder of this
 // computer's, which is read as files.
 func Runner(cmd string, args []string) (Run, bool) {
 	cmd, args = UnwrapCmd(cmd, args)
+	if rest := forwardedShell(cmd, args); len(rest) > 0 {
+		cmd, args = UnwrapCmd(rest[0], rest[1:])
+	}
 	tool := progName(cmd)
 	two := func(sub ...string) bool { return len(args) > 0 && slices.Contains(sub, args[0]) }
 	switch {
@@ -321,6 +325,27 @@ func localSpec(s string) bool {
 		return true
 	}
 	return len(s) > 2 && s[1] == ':' && (s[2] == '\\' || s[2] == '/')
+}
+
+// forwardedShell recognizes wrappers that pass positional arguments as
+// they are, not a shell command to split or evaluate. The first argument
+// after the script is $0; the second is $1. With cd and shift, $1 is the
+// working folder and $2 the command (#12218). Keep arbitrary scripts in
+// the ordinary settings/code check, and never read the shell or runner's
+// installation as if it were the server's source.
+func forwardedShell(cmd string, args []string) []string {
+	if !slices.Contains([]string{"sh", "bash", "zsh"}, progName(cmd)) || len(args) < 4 || args[0] != "-c" {
+		return nil
+	}
+	switch strings.TrimSpace(args[1]) {
+	case `exec "$@"`:
+		return args[3:]
+	case `cd "$1" && shift && exec "$@"`:
+		if len(args) > 4 {
+			return args[4:]
+		}
+	}
+	return nil
 }
 
 // UnwrapCmd is the command cmd /c runs, with its arguments: the command
