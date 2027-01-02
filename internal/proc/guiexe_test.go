@@ -47,7 +47,7 @@ func TestGuiPE(t *testing.T) {
 // A Windows .cmd/.bat shim that launches a GUI PE (e.g. dsh.cmd ->
 // DeepSeek Harness.exe) without ELECTRON_RUN_AS_NODE=1 must be treated as
 // a GUI app by guiExe and refused by ProbeContext; console shims and
-// Electron CLI wrappers that set ELECTRON_RUN_AS_NODE=1 are allowed.
+// Electron CLI wrappers that honor ELECTRON_RUN_AS_NODE=1 are allowed.
 func TestGuiBatch(t *testing.T) {
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
@@ -93,6 +93,18 @@ func TestGuiBatch(t *testing.T) {
 			body: "@echo off\r\nset \"ELECTRON_RUN_AS_NODE=1\"\r\n\"%~dp0..\\DeepSeek Harness.exe\" %*\r\n",
 			want: false,
 		},
+		"desktop host run by a console program": {
+			body: `set "ELECTRON_RUN_AS_NODE=1"
+set "APP=%~dp0..\DeepSeek Harness.exe"
+"%~dp0..\node.exe" "%~dp0..\node_modules\@deepseek-ai\dsh-desktop-host\lib\cli.js" %*`,
+			want: false,
+		},
+		"commented desktop host": {
+			body: `set ELECTRON_RUN_AS_NODE=1
+rem "%~dp0..\DeepSeek Harness.exe" "%~dp0..\node_modules\@deepseek-ai\dsh-desktop-host\lib\cli.js" %*
+"%~dp0..\DeepSeek Harness.exe" "%~dp0cli.js" %*`,
+			want: false,
+		},
 		"console exe allowed": {
 			body: "@echo off\r\n\"%~dp0..\\node.exe\" \"%~dp0cli.js\" %*\r\n",
 			want: false,
@@ -119,5 +131,28 @@ func TestGuiBatch(t *testing.T) {
 	cmd := ProbeContext(ctx, dsh, "--version")
 	if !errors.Is(cmd.Err, errAppMain) {
 		t.Fatalf("ProbeContext(dsh.cmd).Err = %v, want errAppMain", cmd.Err)
+	}
+}
+
+// DeepSeek Harness Desktop 0.4.0-rc.2 opens its window despite the
+// ELECTRON_RUN_AS_NODE setting in its bundled dsh.cmd (#12187).
+func TestProbeSkipsDshDesktopHost(t *testing.T) {
+	root := t.TempDir()
+	bin := filepath.Join(root, "resources", "runtime", "cli", "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "DeepSeek Harness.exe"), peHeader(0x20b, 2), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shim := filepath.Join(bin, "dsh.cmd")
+	body := "@echo off\r\nsetlocal DisableDelayedExpansion\r\n" +
+		`set "ELECTRON_RUN_AS_NODE=1"` + "\r\n" +
+		`"%~dp0..\..\..\..\DeepSeek Harness.exe" --expose-internals "%~dp0..\..\..\app.asar\dsh\node_modules\@deepseek-ai\dsh-desktop-host\lib\cli.js" %*` + "\r\nexit /b %errorlevel%\r\n"
+	if err := os.WriteFile(shim, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if cmd := ProbeContext(t.Context(), shim, "--version"); !errors.Is(cmd.Err, errAppMain) {
+		t.Fatalf("version probe of the desktop shim: %v, want errAppMain", cmd.Err)
 	}
 }

@@ -22,9 +22,8 @@ func ProbeContext(ctx context.Context, name string, args ...string) *exec.Cmd {
 	cmd, target := commandContext(ctx, name, args...)
 	// a probe never opens an app: asked its version, an app's own program
 	// puts its window up instead (appMain on a Mac, guiExe on Windows —
-	// including a .cmd/.bat shim that launches a GUI .exe without
-	// ELECTRON_RUN_AS_NODE=1, checked on target before batch() wraps it in
-	// cmd.exe)
+	// including a .cmd/.bat shim that opens a window, checked on target
+	// before batch() wraps it in cmd.exe)
 	if cmd.Err == nil && (appMain(target) || guiExe(target)) {
 		cmd.Err = errAppMain
 	}

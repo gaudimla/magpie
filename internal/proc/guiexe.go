@@ -10,8 +10,7 @@ import (
 
 // guiExe reports whether the program at path is a Windows program of the
 // GUI subsystem (IMAGE_SUBSYSTEM_WINDOWS_GUI in its PE header), or a
-// .cmd/.bat batch wrapper that launches such a GUI .exe without setting
-// ELECTRON_RUN_AS_NODE=1.
+// .cmd/.bat batch wrapper that opens one (guiBatch).
 //
 // OpenCode's desktop app is OpenCode.exe in
 // %LOCALAPPDATA%\Programs\ai.opencode.desktop, an Electron program; with
@@ -22,7 +21,7 @@ import (
 // ELECTRON_RUN_AS_NODE=1, which popped up its Electron window every
 // version poll (haihao2333 on Discord). Console CLIs, npm/bun/scoop
 // shims running node.exe, and Electron CLI wrappers that set
-// ELECTRON_RUN_AS_NODE=1 (VS Code, Cursor, Antigravity) are allowed.
+// ELECTRON_RUN_AS_NODE=1 and honor it (VS Code, Cursor, Antigravity) are allowed.
 func guiExe(path string) bool {
 	if path == "" {
 		return false
@@ -47,8 +46,9 @@ func guiPEFile(path string) bool {
 
 const maxBatchInspect = 16 << 10
 
-// guiBatch reports whether a Windows .cmd/.bat script launches a GUI PE
-// executable without setting ELECTRON_RUN_AS_NODE=1.
+// guiBatch reports whether a Windows .cmd/.bat script launches a GUI PE.
+// Electron normally runs as a CLI with ELECTRON_RUN_AS_NODE=1, but the
+// DeepSeek Harness desktop host opens its window even then (#12187).
 func guiBatch(path string) bool {
 	f, err := os.Open(path)
 	if err != nil {
@@ -62,7 +62,8 @@ func guiBatch(path string) bool {
 	dir := filepath.Dir(path)
 	lines := strings.Split(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n")
 	vars := map[string]string{}
-	var candidates []string
+	var asNode bool
+	var candidates, desktopHost []string
 
 	for _, raw := range lines {
 		line := strings.TrimSpace(raw)
@@ -78,7 +79,8 @@ func guiBatch(path string) bool {
 		}
 		if name, val, ok := parseBatchSet(line); ok {
 			if strings.EqualFold(name, "ELECTRON_RUN_AS_NODE") && strings.TrimSpace(val) == "1" {
-				return false
+				asNode = true
+				continue
 			}
 			expanded := expandBatchVars(val, dir, vars)
 			vars[strings.ToLower(name)] = expanded
@@ -87,14 +89,26 @@ func guiBatch(path string) bool {
 			}
 			continue
 		}
+		first := len(candidates)
+		dsh := false
 		for _, tok := range batchTokens(line) {
 			expanded := expandBatchVars(tok, dir, vars)
-			if strings.HasSuffix(strings.ToLower(expanded), ".exe") {
+			lower := strings.ToLower(expanded)
+			if strings.HasSuffix(lower, ".exe") {
 				candidates = append(candidates, expanded)
+			} else if strings.Contains(strings.ReplaceAll(lower, `\`, "/"), "/@deepseek-ai/dsh-desktop-host/") {
+				dsh = true
 			}
+		}
+		if dsh {
+			// Only the executables on the host's command line.
+			desktopHost = append(desktopHost, candidates[first:]...)
 		}
 	}
 
+	if asNode {
+		candidates = desktopHost
+	}
 	for _, cand := range candidates {
 		if resolved := resolveBatchExe(dir, cand); resolved != "" && guiPEFile(resolved) {
 			return true
