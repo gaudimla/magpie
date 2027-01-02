@@ -1217,7 +1217,7 @@ func planLevel(root, g provider.Group, ms []provider.Member, depth int, from pro
 				for j < len(ms) && len(ms[j].Path) > depth+1 && ms[j].Path[depth] == m.Path[depth] {
 					j++
 				}
-				sub := planned{dry: pl.dry, turned: pl.turned, media: pl.media, decides: pl.decides, size: pl.size}
+				sub := pl.subplan()
 				cs := planLevel(root, m.Via[depth], ms[i:j], depth+1, from, &sub, asides, wAsides, hold)
 				pl.turned = sub.turned
 				cs, sub.order = sinkOwn(m.Via[depth], cs, sub.order, depth+1)
@@ -1237,7 +1237,7 @@ func planLevel(root, g provider.Group, ms []provider.Member, depth int, from pro
 				// would try, and tried whole in its own order (kchen0x
 				// on X: Antigravity in order inside a Smart group)
 				pool, alike := keys(m)
-				cs, wg := weighAs(&m.Provider, pool, m.Model, from, pl.turnOf(&m.Provider, m.Model, len(pool) > 1))
+				cs, wg := pl.weighMember(m, pool, from)
 				var order []Weighed
 				for k := range cs {
 					w := weighedAt(&cs[k], &m.Provider, &wg, false, from)
@@ -1351,7 +1351,7 @@ func planLevel(root, g provider.Group, ms []provider.Member, depth int, from pro
 			continue
 		}
 		pool, alike := keys(m)
-		cs, wg := weighAs(&m.Provider, pool, m.Model, from, pl.turnOf(&m.Provider, m.Model, len(pool) > 1))
+		cs, wg := pl.weighMember(m, pool, from)
 		for k := range cs {
 			w := weighedAt(&cs[k], &m.Provider, &wg, false, from)
 			w.Turn = k == 0 && goesRound(m.Provider.Routing) && len(cs) > 1
@@ -1365,25 +1365,53 @@ func planLevel(root, g provider.Group, ms []provider.Member, depth int, from pro
 	return out
 }
 
-// turning is what ordering a pool does to whose turn it is in it.
-type turning int
+// weighMember orders one member's keys. Two models, or two efforts of
+// the same model, can take different turns toward a provider's probe.
+func (pl *planned) weighMember(m *provider.Member, pool []candidate, from provider.Protocol) ([]candidate, weighing) {
+	model := m.Model
+	if m.Provider.Routing == provider.Fastest {
+		model = provider.WithMemberEffort(model, cmp.Or(m.Effort, strings.Join(m.Levels, "+")))
+	}
+	return weighAs(&m.Provider, pool, model, from, pl.turnOf(&m.Provider, model, len(pool) > 1))
+}
 
-const (
-	takesTurn   turning = iota // the request takes the pool's turn
-	looksOnly                  // a preview: nothing moves (routes.Peek)
-	retakesTurn                // the request took one already, and takes it anew (routes.Again)
+// subplan carries the request and its turns into a group in the group,
+// not the order and the candidates the outer plan has collected so far.
+func (pl *planned) subplan() planned {
+	return planned{dry: pl.dry, turned: pl.turned, reprobe: pl.reprobe, media: pl.media, decides: pl.decides, size: pl.size}
+}
+
+// turning is what ordering a pool does to whose turn it is in it.
+type turning struct {
+	peek, again bool
+	probe       routes.ProbeTurn
+}
+
+var (
+	takesTurn   = turning{}            // the request takes the pool's turn
+	looksOnly   = turning{peek: true}  // a preview: nothing moves (routes.Peek)
+	retakesTurn = turning{again: true} // the request takes its turn anew (routes.Again)
 )
 
-// of is pool's name as a strategy is given it for t. Only a pool in turn
-// or by weight counts its requests: another is ordered anew as it was.
+// of is pool's name as a strategy is given it for t.
 func (t turning) of(pool, routing string) string {
 	switch {
-	case t == looksOnly:
+	case t.peek:
 		return routes.Peek(pool)
-	case t == retakesTurn && goesRound(routing):
+	case t.again && takesAgain(routing):
 		return routes.Again(pool)
 	}
 	return pool
+}
+
+// takesAgain says whether the strategy takes its last order back when
+// handed routes.Again. A drain keeps a seat, not a turn in a rotation.
+func takesAgain(routing string) bool {
+	switch routingOf(routing) {
+	case provider.Rotate, provider.Weighted, provider.Drain, provider.PaceDrain:
+		return true
+	}
+	return false
 }
 
 // turnOf is how the pool p's model is routed by is ordered, counts being
@@ -1395,7 +1423,13 @@ func (pl *planned) turnOf(p *provider.Provider, model string, counts bool) turni
 	if pl.dry {
 		return looksOnly
 	}
-	if !counts || !goesRound(p.Routing) {
+	if !counts {
+		return takesTurn
+	}
+	if p.Routing == provider.Fastest && len(pl.reprobe) > 0 {
+		return turning{probe: retakeProbe(pl.reprobe, p.ID, model)}
+	}
+	if !takesAgain(p.Routing) {
 		return takesTurn
 	}
 	pool := p.ID + "/" + model

@@ -188,6 +188,8 @@ func forgetSpeeds() {
 // group in the group put first: each of its keys or accounts).
 type speedProbe struct {
 	pool   string
+	model  string // empty for a group; a provider orders its keys per model
+	turn   routes.ProbeTurn
 	probed bool
 	lead   bool
 }
@@ -203,6 +205,20 @@ func probeLead(c *candidate) bool {
 // probedOrder says whether cs's order was a Speed first probe's.
 func probedOrder(cs []candidate) bool {
 	return len(cs) > 0 && slices.ContainsFunc(cs[0].probes, func(pr speedProbe) bool { return pr.probed })
+}
+
+// retakeProbe reuses just the count this pool took for this model, if
+// any. Drop its old marks too: the new order may probe a different seat.
+func retakeProbe(cs []candidate, pool, model string) (turn routes.ProbeTurn) {
+	matches := func(pr speedProbe) bool { return pr.pool == pool && pr.model == model }
+	for i := range cs {
+		ps := cs[i].probes
+		if j := slices.IndexFunc(ps, matches); j >= 0 {
+			turn = ps[j].turn
+			cs[i].probes = slices.DeleteFunc(slices.Clone(ps), matches)
+		}
+	}
+	return turn
 }
 
 // speedKept takes back, of each pool routed Speed first that counted the

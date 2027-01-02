@@ -272,10 +272,26 @@ var drains = struct {
 	m map[string]drainAt // pool → the seat it is on
 }{m: map[string]drainAt{}}
 
-// drainAt is the seat a pool routed Until used up is on: its Key, and past
+// drainAt remembers one order back, as a weighted round does: the first
+// order of a nested rule's pool may lack the seat it was on (#12204).
+type drainAt struct {
+	drainSeat
+	before drainSeat
+}
+
+// drainFrom gives the seat to order from, with drains locked.
+func drainFrom(pool string, redo bool) drainSeat {
+	at := drains.m[pool]
+	if redo {
+		return at.before
+	}
+	return at.drainSeat
+}
+
+// drainSeat is the seat a pool routed Until used up is on: its Key, and past
 // once it was refused for its quota or credit (Drained), so the pool goes
 // on from it even if it renews before the pool's next request.
-type drainAt struct {
+type drainSeat struct {
 	key  string
 	past bool
 }
@@ -289,8 +305,11 @@ func Drained(key string) {
 	drains.Lock()
 	defer drains.Unlock()
 	for pool, at := range drains.m {
-		if at.key == key {
-			drains.m[pool] = drainAt{key, true}
+		// A refusal between the two orders isn't undone with the first.
+		if at.key == key || at.before.key == key {
+			at.past = at.past || at.key == key
+			at.before.past = at.before.past || at.before.key == key
+			drains.m[pool] = at
 		}
 	}
 }
@@ -309,6 +328,7 @@ func Drained(key string) {
 // it on the first not used up, in the listed order. Asking again with
 // nothing changed gives the same order, so a preview moves nothing.
 var Drain = Strategy{Exact: true, Order: func(pool string, seats []Seat) []int {
+	pool, redo := again(pool)
 	pool, peek := peeked(pool)
 	spent := func(s Seat) bool {
 		// one on its trial credits still answers: it isn't used up
@@ -316,7 +336,7 @@ var Drain = Strategy{Exact: true, Order: func(pool string, seats []Seat) []int {
 	}
 	drains.Lock()
 	defer drains.Unlock()
-	on := drains.m[pool]
+	on := drainFrom(pool, redo)
 	at := slices.IndexFunc(seats, func(s Seat) bool { return s.Key != "" && s.Key == on.key })
 	if at < 0 {
 		at = max(0, slices.IndexFunc(seats, func(s Seat) bool { return !spent(s) }))
@@ -329,7 +349,7 @@ var Drain = Strategy{Exact: true, Order: func(pool string, seats []Seat) []int {
 		}
 	}
 	if !peek {
-		drains.m[pool] = drainAt{key: seats[at].Key}
+		drains.m[pool] = drainAt{drainSeat{key: seats[at].Key}, on}
 	}
 	return append(identity(len(seats))[at:], identity(at)...)
 }}
@@ -360,10 +380,11 @@ var PaceDrain = Strategy{ByUse: true, Exact: true, Order: func(pool string, seat
 		return s.Spent || !s.First && !s.Trial && s.Known && s.Used >= provider.SpentShareOf(provider.PaceDrain)
 	}
 	paced := Pace.Order(pool, seats)
+	pool, redo := again(pool)
 	pool, peek := peeked(pool)
 	drains.Lock()
 	defer drains.Unlock()
-	on := drains.m[pool]
+	on := drainFrom(pool, redo)
 	at := slices.IndexFunc(seats, func(s Seat) bool { return s.Key != "" && s.Key == on.key })
 	if at < 0 || on.past || spent(seats[at]) || seats[at].Resting {
 		// the first by pace that can be kept: known, then one learning
@@ -386,7 +407,7 @@ var PaceDrain = Strategy{ByUse: true, Exact: true, Order: func(pool string, seat
 		}
 	}
 	if !peek {
-		drains.m[pool] = drainAt{key: seats[at].Key}
+		drains.m[pool] = drainAt{drainSeat{key: seats[at].Key}, on}
 	}
 	out := make([]int, 0, len(seats))
 	// one learning goes first, once, while the pool stays on its pick

@@ -151,7 +151,27 @@ func ProbeKept(pool string, probed bool) {
 }
 
 // Fastest orders a pool by speed lately, as above.
-var Fastest = Strategy{BySpeed: true, Order: func(pool string, seats []Seat) []int {
+var Fastest = Strategy{BySpeed: true, probes: true, Order: (*ProbeTurn)(nil).order}
+
+// ProbeTurn remembers what one request counted toward a pool's probes.
+// A nested rule orders a group again with all its members (#12204). Reuse
+// the turn, not the seat: a different seat may now be the probe's. Other
+// requests may have been counted in the meantime.
+type ProbeTurn struct {
+	counted bool
+	number  int // one-based probe number, zero on a request between probes
+}
+
+// WithProbe lets Fastest keep or reuse the request's turn. A plugin that
+// asks for the speeds needn't be using Fastest's probes.
+func (s Strategy) WithProbe(turn *ProbeTurn) Strategy {
+	if s.probes {
+		s.Order = turn.order
+	}
+	return s
+}
+
+func (t *ProbeTurn) order(pool string, seats []Seat) []int {
 	fast, unmeasured, resting, spent := kinds(seats)
 	// a seat that told no pace counts at the middle pace of those that
 	// did, so lacking it neither helps nor hurts; none told, the first
@@ -191,23 +211,44 @@ var Fastest = Strategy{BySpeed: true, Order: func(pool string, seats []Seat) []i
 		return fast[a] < fast[b]
 	})
 	awake := append(fast, unmeasured...)
+	pool, peek := peeked(pool)
+	if peek {
+		t = nil // a preview neither replays nor changes a request's turn
+	}
 	if turns := probeTurns(seats, fast, unmeasured); len(turns) > 0 {
-		pool, peek := peeked(pool)
-		probes.Lock()
-		p := probes.m[pool]
-		p.n++
-		if p.n >= ProbeEvery {
-			k := turns[p.turns%len(turns)]
-			p.n, p.turns = 0, p.turns+1
+		if n := t.take(pool, peek); n > 0 {
+			k := turns[(n-1)%len(turns)]
 			awake = append([]int{k}, deleted(awake, k)...)
 		}
-		if !peek {
-			probes.m[pool] = p
-		}
-		probes.Unlock()
+	} else if t != nil && t.counted {
+		// The last seat we could probe went to rest between orders.
+		ProbeKept(pool, t.number > 0)
+		*t = ProbeTurn{}
 	}
 	return append(append(awake, resting...), spent...)
-}}
+}
+
+func (t *ProbeTurn) take(pool string, peek bool) int {
+	if t != nil && t.counted {
+		return t.number
+	}
+	probes.Lock()
+	defer probes.Unlock()
+	p := probes.m[pool]
+	p.n++
+	n := 0
+	if p.n >= ProbeEvery {
+		p.n, p.turns = 0, p.turns+1
+		n = p.turns
+	}
+	if !peek {
+		probes.m[pool] = p
+		if t != nil {
+			*t = ProbeTurn{counted: true, number: n}
+		}
+	}
+	return n
+}
 
 // Estimate is the ms to a reply of RefTokens at ttft and tps; a tps of 0
 // counts as mid, and with mid 0 too the first token alone counts.

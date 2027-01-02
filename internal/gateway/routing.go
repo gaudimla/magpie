@@ -4538,7 +4538,7 @@ func goesRound(routing string) bool {
 
 // weighRouted is weigh by the routing alone.
 func weighRouted(p *provider.Provider, cs []candidate, model string, from provider.Protocol, at turning) ([]candidate, weighing) {
-	dry := at == looksOnly
+	dry := at.peek
 	var wg weighing
 	if len(cs) == 0 {
 		return cs, wg
@@ -4762,7 +4762,14 @@ func weighRouted(p *provider.Provider, cs []candidate, model string, from provid
 		}
 	}
 	pool := at.of(p.ID, p.Routing)
-	order := routes.Apply(st, pool, seats)
+	var order []int
+	if st.BySpeed && !dry {
+		turn := at.probe
+		order = routes.Apply(st.WithProbe(&turn), pool, seats)
+		at.probe = turn
+	} else {
+		order = routes.Apply(st, pool, seats)
+	}
 	out := make([]candidate, 0, len(cs))
 	for _, i := range order {
 		out = append(out, cs[i:i+1]...)
@@ -4772,7 +4779,7 @@ func weighRouted(p *provider.Provider, cs []candidate, model string, from provid
 		// candidate says so, for affinity to take it back (speedKept)
 		if counted, probed := routes.Probing(seats, order); counted {
 			for i := range out {
-				out[i].probes = append(slices.Clip(out[i].probes), speedProbe{pool: pool, probed: probed, lead: probed && i == 0})
+				out[i].probes = append(slices.Clip(out[i].probes), speedProbe{pool: pool, model: model, turn: at.probe, probed: probed, lead: probed && i == 0})
 			}
 		}
 	}

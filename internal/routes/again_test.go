@@ -59,3 +59,83 @@ func TestAgainWithNothingToTakeBack(t *testing.T) {
 		t.Fatalf("after a and a pick of none it picked %d, want 1", got)
 	}
 }
+
+// The first order of a nested rule's group didn't see the shared seat.
+// The second one must start where the pool was before either (#12204),
+// even if that wasn't the first seat, or it was refused for quota.
+func TestAgainKeepsTheDrainSeat(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		strategy Strategy
+	}{{"drain", Drain}, {"pace-drain", PaceDrain}} {
+		t.Run(tc.name, func(t *testing.T) {
+			Forget()
+			t.Cleanup(func() { Forget() })
+			a, b, c := Seat{Key: "a"}, Seat{Key: "b"}, Seat{Key: "c"}
+			all, partial := []Seat{a, b, c}, []Seat{a, c}
+			order := tc.strategy.Order
+			order("p", []Seat{b, c})
+			order("p", partial)
+			order(Peek("p"), all)
+			if got := order(Again("p"), all); got[0] != 1 {
+				t.Fatalf("left b with quota: %v", got)
+			}
+			if got := order("p", all); got[0] != 1 {
+				t.Fatalf("next request lost b: %v", got)
+			}
+			for _, pool := range []string{"before", "during"} {
+				order(pool, []Seat{b, c})
+				if pool == "before" {
+					Drained("b")
+				}
+				order(pool, partial)
+				if pool == "during" {
+					Drained("b")
+				}
+				if got := order(Again(pool), all); got[0] == 1 {
+					t.Fatalf("went back to b after a refusal %s replanning: %v", pool, got)
+				}
+			}
+		})
+	}
+}
+
+// Ordering again reuses this request's probe number, not the last
+// request's, and counts once even if the first order couldn't probe.
+func TestFastestReusesTheRequestsProbe(t *testing.T) {
+	Forget()
+	t.Cleanup(func() { Forget() })
+	all := []Seat{{Key: "a"}, {Key: "b"}, {Key: "c"}}
+	for range ProbeEvery - 1 {
+		Fastest.Order("p", all)
+	}
+	var turn ProbeTurn
+	s := Fastest.WithProbe(&turn)
+	if got := s.Order("p", all[1:]); got[0] != 1 {
+		t.Fatalf("wanted c to probe first: %v", got)
+	}
+	if got := s.Order(Peek("p"), all); got[0] != 0 {
+		t.Fatalf("the preview replayed an old turn: %v", got)
+	}
+	for range ProbeEvery {
+		Fastest.Order("p", all) // other requests, right through c's turn
+	}
+	if got := s.Order("p", all); got[0] != 1 {
+		t.Fatalf("wanted b on the full list: %v", got)
+	}
+	var noSeat ProbeTurn
+	next := Fastest.WithProbe(&noSeat)
+	for range ProbeEvery - 1 {
+		if got := Fastest.Order("p", all); got[0] != 0 {
+			t.Fatalf("reordering moved the probe count: %v", got)
+		}
+	}
+	next.Order("p", []Seat{{TTFT: 1}, {TTFT: 2}})
+	if got := next.Order("p", all); got[0] != 1 {
+		t.Fatalf("first order with no seat to probe lost the turn: %v", got)
+	}
+	ProbeKept("p", true)
+	if got := Fastest.Order("p", all); got[0] != 1 {
+		t.Fatalf("a kept probe didn't go to b again: %v", got)
+	}
+}

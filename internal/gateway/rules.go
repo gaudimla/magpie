@@ -1753,10 +1753,9 @@ func homedForRule(hit *RuleHit, ms []provider.Member) ([]provider.Member, bool) 
 // named by a nested rule that gained a shared member via homedForRule, so
 // that group's own routing (pace, rotate, weighted, ordered…) orders all of
 // its members together without resurrecting candidates already filtered out.
-// The group was ordered once already, without the shared member: a pool
-// routed in turn or by weight takes that turn back and takes it anew over all
-// of its members (planned.turned, routes.Again), so the request moves it on
-// once and the shared member gets its share.
+// Take back the first order over fewer members: a turn or the seat a
+// drain was on (routes.Again), or a count toward a probe (retakeProbe).
+// The request moves each pool on once (#12115, #12204).
 func replanMovedGroups(hit *RuleHit, before, after []provider.Member, cs []candidate, pl planned, from provider.Protocol) ([]candidate, planned) {
 	if len(cs) < 2 {
 		return cs, pl
@@ -1786,7 +1785,10 @@ func replanMovedGroups(hit *RuleHit, before, after []provider.Member, cs []candi
 		for i, m := range gms {
 			innerMs[i] = m.Below(1)
 		}
-		subCands, subPl := planGroupFor(gms[0].Via[0], innerMs, from, planned{size: pl.size, turned: pl.turned})
+		cs = slices.Clone(cs) // retakeProbe drops the first order's probe marks
+		sub := pl.subplan()
+		sub.reprobe = cs
+		subCands, subPl := planGroupFor(gms[0].Via[0], innerMs, from, sub)
 		pl.turned = subPl.turned
 		if len(subCands) == 0 {
 			continue
@@ -1834,7 +1836,6 @@ func replanMovedGroups(hit *RuleHit, before, after []provider.Member, cs []candi
 			}
 			nextCS[k], nextOrder[k] = c, w
 		}
-		cs = slices.Clone(cs)
 		pl.order = slices.Clone(pl.order)
 		for k, dst := range pos {
 			cs[dst] = nextCS[k]

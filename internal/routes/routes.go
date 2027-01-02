@@ -163,6 +163,7 @@ type Strategy struct {
 	// BySpeed: it weighs by TTFT, TPS and Upload, so the gateway reads each seat's
 	// recent speed, and the routing trace then shows it.
 	BySpeed bool
+	probes  bool // Fastest: its probe turn can be reused by a second order
 	// ByPrice: it weighs by Priced, Cost and CacheCost, so the gateway
 	// prices each seat's model at the request's time, and the routing
 	// trace then shows it. Only when set: pricing reads each provider's
