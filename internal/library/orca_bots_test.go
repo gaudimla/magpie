@@ -51,6 +51,41 @@ func botTree(t *testing.T, dir string) map[string]string {
 	return out
 }
 
+// An isolated Orca profile has its own bots. A namesake under ~/.orca
+// isn't the target of a skill picked for the isolated bot (#12116).
+func TestOrcaBotInAnotherDataFolder(t *testing.T) {
+	h := sandbox(t)
+	other := orcaBot(t, h, "reviewer", "Standard")
+	was := botTree(t, other)
+	data := filepath.Join(h, "My Orca")
+	t.Setenv("ORCA_USER_DATA_PATH", data)
+	dir := filepath.Join(data, "bots", "reviewer")
+	write(t, filepath.Join(dir, "bot.json"), `{"name":"Isolated"}`)
+	tg := targetByID("orca#reviewer")
+	if tg == nil || tg.Agent.Name != "Orca · Isolated" || tg.Skills != filepath.Join(dir, "skills") || !tg.Copy {
+		t.Fatalf("wanted the isolated bot, got %+v", tg)
+	}
+	v, err := Read(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, a := range v.Agents {
+		if a.ID == "orca#reviewer" {
+			names = append(names, a.Name)
+		}
+	}
+	if !slices.Equal(names, []string{"Orca · Isolated"}) {
+		t.Fatalf("reviewer on the Library page: %q", names)
+	}
+	src := filepath.Join(h, "src")
+	skill(t, filepath.Join(src, "pdf"), "pdf", "Read PDFs")
+	ok(t)(InstallSkills(src, []string{"pdf"}, []string{"orca#reviewer"}))
+	if !ours(filepath.Join(dir, "skills", "pdf"), "pdf") || !maps.Equal(botTree(t, other), was) {
+		t.Fatal("the picked skill should only reach the isolated bot")
+	}
+}
+
 // A bot made in Orca is given the skills picked for it and nothing else
 // (#11377, MountainHigh168; rkVkTrovg3tuaNe on X): each arrives as a real
 // folder in the bot's skills, the only kind Orca lists, whatever the other

@@ -82,6 +82,8 @@ var Vars = []string{
 	"PENGUIN_INSTALL_DIR",
 	// Devin CLI's sessions folder ($DEVIN_SESSIONS_DIR/cli)
 	"DEVIN_SESSIONS_DIR",
+	// Orca's user data folder: the resolved path, orcad's and the dev app's
+	"ORCA_USER_DATA_PATH", "ORCA_USER_DATA", "ORCA_DEV_USER_DATA_PATH",
 	// omp
 	"OMP_PROFILE",
 	// Qoder's two builds, the global site's and China's

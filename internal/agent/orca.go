@@ -176,18 +176,55 @@ func OrcaClaudeConfigs(home string) []string {
 // name that couldn't be the end of an agent's id.
 var orcaBotFolder = lazyre.New(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 
+// orcaBotRoot follows profileStateRoot (stablyai/orca be1311c7,
+// src/main/bots/core/profile-state-root.ts). The desktop and orcad
+// publish the chosen folder as ORCA_USER_DATA_PATH. When only a launch
+// setting is visible, use orcad's override or the dev app's (#12116).
+// Standard profiles share ~/.orca; an isolated one never looks there.
+func orcaBotRoot(home string) string {
+	shared := filepath.Join(home, ".orca")
+	data := appdir.Getenv("ORCA_USER_DATA_PATH")
+	if data == "" {
+		data = appdir.Getenv("ORCA_USER_DATA")
+	}
+	if data == "" {
+		data = appdir.Getenv("ORCA_DEV_USER_DATA_PATH")
+	}
+	if data == "" {
+		return shared
+	}
+	data = filepath.Clean(data)
+	cfg := appdir.Getenv("XDG_CONFIG_HOME")
+	if cfg == "" {
+		cfg = filepath.Join(home, ".config")
+	}
+	app := orcaDataDir(home, cfg)
+	if strings.EqualFold(data, shared) || strings.EqualFold(data, app) || strings.EqualFold(data, app+"-dev") {
+		return shared
+	}
+	if xdg := appdir.Getenv("XDG_DATA_HOME"); xdg != "" && strings.EqualFold(data, filepath.Join(xdg, "Orca")) {
+		return shared
+	}
+	if strings.EqualFold(filepath.Dir(data), filepath.Clean(home)) && orcaMachineRoot.MatchString(filepath.Base(data)) {
+		return shared
+	}
+	return data
+}
+
+// A server on a shared home keeps its data under a machine key prefix.
+var orcaMachineRoot = lazyre.New(`(?i)^\.orca-[a-f0-9]{8}$`)
+
 // OrcaBots are the bots made in Orca, each an agent for the Library alone,
 // orca#<folder>, for the skills picked for that bot (#11377). A bot's home
-// is <home>/.orca/bots/<folder> on every system, as Orca builds it from
-// os.homedir() (src/main/bots/core/profile-state-root.ts, src/main/bots/
-// workspaces/bot-home.ts, stablyai/orca 8baae637). Orca writes its bot.json,
+// is bots/<folder> under orcaBotRoot (src/main/bots/workspaces/bot-home.ts,
+// stablyai/orca be1311c7). Orca writes its bot.json,
 // AGENTS.md and CLAUDE.md there, and magpie only ever reads the first, for
 // the bot's name. A folder without a bot.json that reads is no bot: a
 // group's home, or one Orca is only now writing, which the next look
 // finds. They are looked for each time, so a bot made or deleted in Orca
 // comes and goes by itself.
 func OrcaBots(home string) []*Agent {
-	root := filepath.Join(home, ".orca", "bots")
+	root := filepath.Join(orcaBotRoot(home), "bots")
 	es, _ := os.ReadDir(root)
 	var out []*Agent
 	for _, e := range es {
