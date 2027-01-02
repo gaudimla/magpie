@@ -3207,7 +3207,9 @@ and magpie quit with nothing to bring it back. `update.Install` and
 first free number (`retiredPath`; `<pid>-<random>` before, a new path
 each update, #8280). That folder is on the app's own volume, and Stage
 doesn't clear it. Its name isn't an app's (#3965). A copy goes once lsof
-finds no process running a program in its `Contents/MacOS`
+finds no program open in its `Contents/MacOS` and `proc.ExePaths` finds
+no process of any user running from the copy (`anyIn` compares folders
+by file identity, not the spelling of the path; #12222)
 (`RemoveRetired`: at start, every 30 minutes (`KeepRetiredClear`), before
 `Install` picks its place, so an update's copy is `.magpie-old/0` unless
 an older one still runs (`TestRetiredCopyKeepsOneName`), and in the new
@@ -3223,6 +3225,18 @@ anything else (`startShell`). A shell that ends first, or says nothing in
 `TestInstallKeepsTheAppItRunsFrom`, `TestRetiredKeptWhileRunFrom` and
 `TestRelaunchShellThatNeverRanIsAnError` in
 [`retire_test.go`](../../internal/update/retire_test.go)).
+
+If the swap succeeded but moving the replaced app into `.magpie-old`
+failed, it stays in the download folder as `payload` (#12224). Before
+clearing that folder, `freshStageDir` applies the same checks to this
+copy, including copies left by earlier versions. A copy still in use or
+whose use can't be determined stays. If the folder beside the app can't
+be cleared, the download goes to this user's cache instead. The cache is
+checked too, whether used first or as a fallback. With neither safe to
+clear, staging fails before downloading; a later check can reuse the
+folder once the process has quit (`TestStageKeepsTheReplacedApp`,
+`TestStageChecksBothDownloads` in
+[`running_stage_darwin_test.go`](../../internal/update/running_stage_darwin_test.go)).
 
 A Mac takes no release whose app needs a newer macOS than it has
 ([`macos.go`](../../internal/update/macos.go)). The release says it in a

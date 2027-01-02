@@ -111,21 +111,22 @@ func unusedRetired(bundle string) []string {
 var exePaths = proc.ExePaths
 
 // anyIn says whether one of exes, files as the system names them, lies in
-// the retired copy app; true when app can't be looked at.
+// a retired or staged copy app. Keep it if either folder can't be checked.
 func anyIn(exes []string, app string) bool {
 	want, err := os.Stat(app)
 	if err != nil {
 		return true
 	}
-	const in = "/" + retiredName + "/"
+	// Only the last two names are fixed (.magpie-old/<slot>,
+	// .magpie-update/payload or update/payload). The same folder may
+	// have a different path above them, as /var and /private/var do.
+	part := "/" + filepath.Base(filepath.Dir(app)) + "/" + filepath.Base(app) + "/"
 	for _, exe := range exes {
-		dir, rest, ok := strings.Cut(exe, in)
-		if !ok {
-			continue
-		}
-		name, _, _ := strings.Cut(rest, "/")
-		if fi, err := os.Stat(dir + in + name); err == nil && os.SameFile(want, fi) {
-			return true
+		for i := strings.LastIndex(exe, part); i >= 0; i = strings.LastIndex(exe, part) {
+			if fi, err := os.Stat(exe[:i+len(part)-1]); err != nil || os.SameFile(want, fi) {
+				return true
+			}
+			exe = exe[:i+1]
 		}
 	}
 	return false

@@ -518,15 +518,48 @@ func stageDir(dir string) string {
 // magpie may not write beside the app, and what is theirs is left alone.
 func freshStageDir(dir string) (string, error) {
 	d := stageDir(dir)
-	if err := os.RemoveAll(d); err != nil {
-		if cache, cerr := appdir.SystemCache(); cerr == nil {
-			if own := filepath.Join(cache, "update"); own != d && os.RemoveAll(own) == nil {
-				log.Println("update: what is beside the app can't be cleared, so the download goes to magpie's cache:", err)
-				d = own
-			}
+	if err := clearAppStage(d); err != nil {
+		cache, cerr := appdir.SystemCache()
+		own := filepath.Join(cache, "update")
+		if cerr != nil || cache == "" || own == d {
+			return "", err
 		}
+		if cerr := clearAppStage(own); cerr != nil {
+			return "", errors.Join(err, cerr) // MkdirAll would accept a folder we couldn't clear
+		}
+		log.Println("update: what is beside the app can't be cleared, so the download goes to magpie's cache:", err)
+		d = own
 	}
 	return d, os.MkdirAll(d, 0o755)
+}
+
+// A swap can leave the replaced app in either download folder (#12224).
+// As for a retired copy, keep it until both checks say nobody runs it.
+func clearAppStage(dir string) error {
+	if runtime.GOOS == "darwin" {
+		app := filepath.Join(dir, stagedName)
+		for _, p := range []string{dir, app} {
+			fi, err := os.Lstat(p)
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			if err != nil || !fi.IsDir() {
+				return os.RemoveAll(dir) // no app here; don't follow a link
+			}
+		}
+		busy := &os.PathError{Op: "remove", Path: app, Err: syscall.EBUSY}
+		if runFrom(app) {
+			return busy
+		}
+		exes, err := exePaths()
+		if err != nil {
+			return err
+		}
+		if anyIn(exes, app) {
+			return busy
+		}
+	}
+	return os.RemoveAll(dir)
 }
 
 // Install swaps the staged app in for bundle. The running copy keeps going
@@ -554,8 +587,8 @@ func Install(staged, bundle string) error {
 	err := swapStep(staged, bundle)
 	if err == nil {
 		// the running copy is at staged now, and goes where it is kept
-		// while it runs; left there, the next Stage clears it, after
-		// this one has quit
+		// while it runs. If left there, Stage keeps it until no user
+		// runs from it any more.
 		if err := renameFile(staged, old); err != nil {
 			log.Println("update: the app replaced stays in", filepath.Dir(staged)+":", err)
 			os.Remove(filepath.Dir(old))
